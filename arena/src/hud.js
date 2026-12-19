@@ -3,7 +3,7 @@ import { WEAPONS, WEAPON_ORDER, PLAYER, MAP_HALF } from './config.js';
 import { keyLabel } from './input.js';
 
 const $ = (id) => document.getElementById(id);
-const WEAPON_ICON = { pistol: 'Pistolet', smg: 'SMG', ar: 'Fusil', shotgun: 'Pompe', sniper: 'Sniper', rocket: 'Roquette', zone: 'Zone', rocketSelf: 'Roquette' };
+const WEAPON_ICON = { pistol: 'Pistolet', smg: 'SMG', ar: 'Fusil', shotgun: 'Pompe', sniper: 'Sniper', rocket: 'Roquette', zone: 'Zone', rocketSelf: 'Roquette', minigun: 'Minigun', plasma: 'Plasma', railgun: 'Railgun', zombie: 'Morsure' };
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 
@@ -82,6 +82,7 @@ export class HUD {
     $('reloadbar').firstChild.style.width = f.reloadT > 0 ? ((1 - f.reloadT / w.reload) * 100) + '%' : '0';
     for (const el of this.slotEls) {
       const k = el.dataset.k;
+      el.style.display = WEAPONS[k].cheat && game.mode !== 'zombie' && !f.weapons[k] ? 'none' : '';
       el.classList.toggle('owned', !!f.weapons[k]);
       el.classList.toggle('active', f.current === k);
     }
@@ -117,11 +118,21 @@ export class HUD {
     // notification
     if (this.notifyT > 0) { this.notifyT -= dt; if (this.notifyT <= 0) $('notify').style.opacity = 0; }
     // info haut
-    if (game.mode === 'dm') {
-      const left = Math.max(0, game.endTime - game.time);
+    const left = fmt(Math.max(0, game.endTime - game.time));
+    if (game.mode === 'dm' || game.mode === 'duel') {
       const lead = game.fighters.slice().sort((a, b) => b.kills - a.kills)[0];
-      $('topbig').textContent = fmt(left);
-      $('topsmall').textContent = `Tes éliminations : ${p.kills} / ${game.opts.killTarget}  ·  En tête : ${lead.name} (${lead.kills})`;
+      $('topbig').textContent = left;
+      if (game.mode === 'duel') {
+        const foe = game.fighters.find(x => x !== p);
+        $('topsmall').textContent = `Toi ${p.kills} — ${foe ? esc(foe.name) + ' ' + foe.kills : '?'}  ·  Premier à ${game.opts.killTarget}`;
+      } else $('topsmall').textContent = `Tes éliminations : ${p.kills} / ${game.opts.killTarget}  ·  En tête : ${lead.name} (${lead.kills})`;
+    } else if (game.mode === 'team') {
+      $('topbig').textContent = `Ton équipe ${game.teamKills('h')} — ${game.teamKills('b')} Bots`;
+      $('topsmall').textContent = `${left}  ·  Premier à ${game.opts.killTarget} éliminations  ·  Toi : ${p.kills}`;
+    } else if (game.mode === 'zombie') {
+      const W = game.waves;
+      $('topbig').textContent = W.wave ? `Vague ${W.wave}` : 'Préparez-vous';
+      $('topsmall').textContent = (W.state === 'wave' ? `Zombies restants : ${W.remaining}` : `Prochaine vague dans ${Math.ceil(Math.max(0, W.t))} s`) + `  ·  Tes éliminations : ${p.kills}`;
     } else {
       const alive = game.fighters.filter(x => x.alive).length;
       const z = game.zone;
@@ -133,10 +144,11 @@ export class HUD {
     }
     // message central
     let big = '';
-    if (game.over) big = game.winner === p ? 'VICTOIRE !' : `${game.winner ? game.winner.name : '?'} remporte la partie`;
+    if (game.over) big = endTitle(game);
     else if (!p.alive) {
       const r = game.respawnIn();
-      if (game.mode === 'dm') big = r !== null ? `Réapparition dans ${Math.ceil(r)}` : '';
+      if (game.respawns()) big = r !== null ? `Réapparition dans ${Math.ceil(r)}` : '';
+      else if (game.mode === 'zombie') big = 'Tu es tombé — retour à la prochaine vague' + (spec ? `<br><span style="font-size:16px;font-weight:600">Tu observes ${esc(spec.name)}</span>` : '');
       else big = (p.placement ? `Éliminé — ${p.placement}e place` : 'En attente de la prochaine manche') + (spec ? `<br><span style="font-size:16px;font-weight:600">Tu observes ${esc(spec.name)} · Échap pour quitter</span>` : '');
     } else if (p.protectedNow) big = '<span style="font-size:18px">Protection d\'apparition</span>';
     if (this._big !== big) { $('bigmsg').innerHTML = big; this._big = big; }
@@ -157,7 +169,14 @@ export class HUD {
   }
 
   scoreTable(game) {
-    const rows = game.fighters.slice().sort((a, b) => game.mode === 'br'
+    if (game.mode === 'team') {
+      return ['h', 'b'].map(t => `<h3 style="margin:6px 0">${t === 'h' ? 'Ton équipe' : 'Bots'} — ${game.teamKills(t)}</h3>` + this.table(game, game.fighters.filter(f => f.team === t))).join('');
+    }
+    if (game.mode === 'zombie') return `<h3 style="margin:6px 0">Vague ${game.waves.wave}</h3>` + this.table(game, game.fighters.filter(f => !f.zombie));
+    return this.table(game, game.fighters);
+  }
+  table(game, list) {
+    const rows = list.slice().sort((a, b) => game.mode === 'br'
       ? (b.alive - a.alive) || (a.placement || 0) - (b.placement || 0) || b.kills - a.kills
       : b.kills - a.kills || a.deaths - b.deaths);
     const head = game.mode === 'br' ? '<th>#</th><th>Joueur</th><th>Élim.</th><th>Dégâts</th><th>État</th>' : '<th>#</th><th>Joueur</th><th>Élim.</th><th>Morts</th><th>Dégâts</th>';
@@ -192,10 +211,13 @@ export class HUD {
     // ennemis repérés (visibles récemment ou qui tirent)
     for (const o of game.fighters) {
       if (o === f || !o.alive) continue;
-      const recent = game.time - o.lastShotT < 1.2 && o.pos.distanceTo(f.pos) < 50;
-      if (!recent && !this.visibleTo(game, f, o)) continue;
-      g.fillStyle = hex(o.color); g.strokeStyle = '#000'; g.lineWidth = 1;
-      g.beginPath(); g.arc(X(o.pos.x), Z(o.pos.z), 3.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      const mate = !game.enemies(f, o);
+      if (!mate && !o.zombie) {
+        const recent = game.time - o.lastShotT < 1.2 && o.pos.distanceTo(f.pos) < 50;
+        if (!recent && !this.visibleTo(game, f, o)) continue;
+      }
+      g.fillStyle = o.zombie ? '#ff3030' : hex(o.color); g.strokeStyle = mate ? '#5bff7a' : '#000'; g.lineWidth = mate ? 2 : 1;
+      g.beginPath(); g.arc(X(o.pos.x), Z(o.pos.z), o.zombie ? (o.scale > 1 ? 4.5 : 2.5) : 3.5, 0, Math.PI * 2); g.fill(); g.stroke();
     }
     // joueur
     g.save(); g.translate(X(f.pos.x), Z(f.pos.z)); g.rotate(-f.yaw);
@@ -222,5 +244,11 @@ export class HUD {
     this.spotted.set(key, { t: game.time, v });
     return v;
   }
+}
+export function endTitle(game) {
+  const p = game.player;
+  if (game.mode === 'zombie') return `Partie terminée — vague ${game.waves.wave}`;
+  if (game.mode === 'team') return game.winTeam === 'h' ? 'VICTOIRE DE TON ÉQUIPE !' : 'Les bots gagnent';
+  return game.winner === p ? 'VICTOIRE !' : `${game.winner ? game.winner.name : '?'} remporte la partie`;
 }
 function fmt(s) { s = Math.ceil(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }

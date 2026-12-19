@@ -25,6 +25,7 @@ export class BotBrain {
 
   hear(src) {
     if (!this.f.alive || src === this.f) return;
+    if (src.team !== undefined && !this.game.enemies(this.f, src)) return;
     const dist = src.pos.distanceTo(this.f.pos);
     if (dist < 40 * (this.d.viewDist / 70)) {
       if (!this.target || !this.target.alive || this.game.time - this.seenT > 1.5) {
@@ -61,7 +62,7 @@ export class BotBrain {
     // perception
     let best = null, bestScore = Infinity;
     for (const o of g.fighters) {
-      if (o === f || !o.alive) continue;
+      if (o === f || !o.alive || !g.enemies(f, o)) continue;
       if (o.pos.distanceToSquared(f.pos) > 120 * 120) continue;
       if (!this.canSee(o)) continue;
       let s = o.pos.distanceTo(f.pos);

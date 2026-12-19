@@ -72,6 +72,9 @@ export class Sound {
       case 'shotgun': this.noiseBurst(o, t, 0.35, 2500, 120, 0.7, 'lowpass', 1.2); this.tone(o, t, 0.15, 160, 40, 'sawtooth', 0.4);
         this.noiseBurst(o, t + 0.35, 0.06, 2000, 1500, 3, 'bandpass', 0.3); this.noiseBurst(o, t + 0.5, 0.06, 1500, 1200, 3, 'bandpass', 0.3); break;
       case 'sniper': this.noiseBurst(o, t, 0.6, 6000, 100, 0.8, 'lowpass', 1.3); this.tone(o, t, 0.2, 900, 50, 'sawtooth', 0.35); break;
+      case 'minigun': this.noiseBurst(o, t, 0.06, 6000, 1500, 1, 'bandpass', 0.5); this.tone(o, t, 0.05, 1400, 600, 'square', 0.12); break;
+      case 'plasma': this.tone(o, t, 0.18, 1800, 200, 'sawtooth', 0.25); this.tone(o, t, 0.12, 900, 2400, 'sine', 0.2); this.noiseBurst(o, t, 0.1, 3000, 800, 2, 'bandpass', 0.3); break;
+      case 'railgun': this.tone(o, t, 0.5, 3000, 80, 'sawtooth', 0.35); this.noiseBurst(o, t, 0.45, 8000, 200, 0.6, 'lowpass', 1.0); this.tone(o, t, 0.3, 120, 40, 'sine', 0.6); break;
       case 'rocket': this.noiseBurst(o, t, 0.5, 1200, 200, 0.5, 'bandpass', 1.0); this.tone(o, t, 0.4, 220, 60, 'triangle', 0.3); break;
     }
   }
@@ -128,6 +131,13 @@ export class Sound {
     if (!this.ctx) return;
     const o = this.out(pos, vol); if (!o) return;
     this.noiseBurst(o, this.ctx.currentTime, 0.07, 600, 150, 1, 'lowpass', 0.8);
+  }
+  groan(pos, big) {
+    if (!this.ctx) return;
+    const o = this.out(pos, big ? 0.9 : 0.45); if (!o) return;
+    const t = this.ctx.currentTime, f = (big ? 60 : 110) + Math.random() * 40;
+    this.tone(o, t, 0.7, f, f * 0.7, 'sawtooth', 0.25);
+    this.noiseBurst(o, t, 0.6, 500, 200, 3, 'bandpass', 0.35);
   }
   zone() {
     if (!this.ctx) return;

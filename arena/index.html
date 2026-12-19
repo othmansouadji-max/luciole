@@ -85,6 +85,7 @@
   .txt { padding: 9px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.3); color: #fff; font-size: 16px; width: 180px; }
   .txt.code { width: 110px; text-transform: uppercase; letter-spacing: .15em; font-weight: 700; }
   .bigcode { font-size: 34px; letter-spacing: .2em; color: #ffd34d; user-select: text; }
+  .modedesc { font-size: 14px; opacity: .75; margin: 4px 0 2px; min-height: 18px; }
   .err { color: #ff7b7b; min-height: 20px; margin-top: 6px; font-size: 14px; }
   #lobbyplayers div { padding: 6px 10px; background: rgba(255,255,255,.06); border-radius: 6px; margin-bottom: 4px; }
   #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b0f16; z-index: 20; font-size: 20px; }
@@ -125,11 +126,12 @@
     <h1>ARÈNE</h1>
     <div class="sub">Toi contre les bots. Pas de construction, juste du tir.</div>
     <h2>Mode de jeu</h2>
-    <div class="row" data-opt="mode"><button class="opt" data-v="dm">Mêlée générale</button><button class="opt" data-v="br">Dernier survivant</button></div>
-    <h2>Difficulté des bots</h2>
-    <div class="row" data-opt="difficulty"><button class="opt" data-v="easy">Facile</button><button class="opt" data-v="normal">Normal</button><button class="opt" data-v="hard">Difficile</button></div>
+    <div class="row" data-opt="mode"><button class="opt" data-v="dm">Mêlée générale</button><button class="opt" data-v="br">Dernier survivant</button><button class="opt" data-v="team">Équipe contre bots</button><button class="opt" data-v="duel">1 contre 1</button><button class="opt" data-v="zombie">Zombies</button></div>
+    <div class="modedesc"></div>
+    <h2 class="diffrow">Difficulté des bots</h2>
+    <div class="row diffrow" data-opt="difficulty"><button class="opt" data-v="easy">Facile</button><button class="opt" data-v="normal">Normal</button><button class="opt" data-v="hard">Difficile</button></div>
     <h2>Partie</h2>
-    <div class="row"><label>Nombre de bots : <b id="botsv"></b></label><input type="range" id="bots" min="1" max="15" step="1"></div>
+    <div class="row botsrow"><label>Nombre de bots : <b id="botsv"></b></label><input type="range" id="bots" min="1" max="15" step="1"></div>
     <div class="row dmonly"><label>Éliminations pour gagner : <b id="killv"></b></label><input type="range" id="kill" min="5" max="50" step="5"></div>
     <div class="row dmonly"><label>Durée (minutes) : <b id="durv"></b></label><input type="range" id="dur" min="2" max="15" step="1"></div>
     <button class="main" id="play">JOUER SEUL</button><button class="sec" id="opensettings">Réglages</button>
@@ -153,10 +155,12 @@
     <div class="row"><span>Code à donner à tes amis :</span><b id="roomcode" class="bigcode"></b><button class="opt" id="copycode">Copier</button></div>
     <div id="hostopts">
       <h2>Mode de jeu</h2>
-      <div class="row" data-opt="mode"><button class="opt" data-v="dm">Mêlée générale</button><button class="opt" data-v="br">Dernier survivant</button></div>
-      <h2>Bots</h2>
-      <div class="row" data-opt="difficulty"><button class="opt" data-v="easy">Facile</button><button class="opt" data-v="normal">Normal</button><button class="opt" data-v="hard">Difficile</button></div>
-      <div class="row"><label>Nombre de bots : <b id="lbotsv"></b></label><input type="range" id="lbots" min="0" max="15" step="1"></div>
+      <div class="row" data-opt="mode"><button class="opt" data-v="dm">Mêlée générale</button><button class="opt" data-v="br">Dernier survivant</button><button class="opt" data-v="team">Équipe contre bots</button><button class="opt" data-v="duel">1 contre 1</button><button class="opt" data-v="zombie">Zombies</button></div>
+    <div class="modedesc"></div>
+      <h2>Bots et règles</h2>
+      <div class="row diffrow" data-opt="difficulty"><button class="opt" data-v="easy">Facile</button><button class="opt" data-v="normal">Normal</button><button class="opt" data-v="hard">Difficile</button></div>
+      <div class="row dmonly"><label>Éliminations pour gagner : <b id="lkillv"></b></label><input type="range" id="lkill" min="5" max="50" step="5"></div>
+      <div class="row botsrow"><label>Nombre de bots : <b id="lbotsv"></b></label><input type="range" id="lbots" min="0" max="15" step="1"></div>
     </div>
     <div id="lobbysummary" class="sub"></div>
     <h2>Joueurs</h2>

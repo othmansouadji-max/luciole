@@ -53,8 +53,9 @@ export class FX {
     this.scene.add(m);
     this.flashes.push({ mesh: m, t: 0.05 });
   }
-  explosion(p, radius) {
-    const m = new THREE.Mesh(this.boomGeo, new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9 }));
+  explosion(p, radius, tint = null) {
+    const m = new THREE.Mesh(this.boomGeo, new THREE.MeshBasicMaterial({ color: tint ?? 0xffa030, transparent: true, opacity: 0.9 }));
+    m.userData.tint = tint;
     m.position.copy(p); this.scene.add(m);
     this.booms.push({ mesh: m, t: 0, r: radius });
     const light = new THREE.PointLight(0xffa040, 40, radius * 4);
@@ -86,7 +87,7 @@ export class FX {
       if (b.mesh) {
         b.mesh.scale.setScalar(b.r * (0.3 + 0.7 * Math.min(1, k * 1.6)));
         b.mesh.material.opacity = Math.max(0, 0.9 * (1 - k));
-        b.mesh.material.color.setHSL(0.08 - k * 0.06, 1, 0.55 - k * 0.3);
+        if (b.mesh.userData.tint == null) b.mesh.material.color.setHSL(0.08 - k * 0.06, 1, 0.55 - k * 0.3);
       } else b.light.intensity = Math.max(0, 40 * (1 - k));
       if (k >= 1) {
         if (b.mesh) { this.scene.remove(b.mesh); b.mesh.material.dispose(); } else this.scene.remove(b.light);

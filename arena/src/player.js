@@ -50,7 +50,7 @@ export class PlayerController {
     }
 
     // changement d'arme
-    for (let i = 0; i < 6; i++) if (inp.hit('w' + (i + 1))) f.switchTo(WEAPON_ORDER[i]);
+    for (let i = 0; i < WEAPON_ORDER.length; i++) if (inp.hit('w' + (i + 1))) f.switchTo(WEAPON_ORDER[i]);
     if (inp.wheel) f.cycle(inp.wheel > 0 ? 1 : -1);
     if (inp.hit('reload')) f.startReload();
 
