@@ -12,6 +12,7 @@ export class Input {
     this.capture = null; // callback de réaffectation de touche
     addEventListener('keydown', e => {
       if (this.capture) { e.preventDefault(); const c = this.capture; this.capture = null; c(e.code); return; }
+      if (this.fallback && e.code === 'Escape') { this.unlock(); return; }
       if (this.locked) {
         if (e.code === 'Tab' || e.code === 'Space' || e.ctrlKey || e.code.startsWith('Arrow')) e.preventDefault();
       }
@@ -31,14 +32,33 @@ export class Input {
       this.dx += e.movementX; this.dy += e.movementY;
     });
     addEventListener('wheel', e => { if (this.locked) { this.wheel += Math.sign(e.deltaY); } }, { passive: true });
+    document.addEventListener('pointerlockerror', () => this.startFallback());
     document.addEventListener('pointerlockchange', () => {
+      if (this.fallback) return;
       this.locked = document.pointerLockElement === this.el;
       if (!this.locked) { this.mouse = [false, false, false]; this.down.clear(); }
       this.onLockChange && this.onLockChange(this.locked);
     });
   }
-  lock() { try { const p = this.el.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
-  unlock() { if (document.pointerLockElement) document.exitPointerLock(); }
+  // Verrouillage du pointeur ; si le navigateur (ou un cadre intégré) le refuse,
+  // mode de secours : la souris pilote la caméra sans être capturée.
+  lock() {
+    const fail = () => this.startFallback();
+    try {
+      const p = this.el.requestPointerLock && this.el.requestPointerLock();
+      if (p && p.catch) p.catch(fail);
+      else if (!this.el.requestPointerLock) fail();
+    } catch (e) { fail(); }
+  }
+  startFallback() {
+    if (this.locked) return;
+    this.fallback = true; this.locked = true;
+    this.onLockChange && this.onLockChange(true);
+  }
+  unlock() {
+    if (this.fallback) { this.fallback = false; this.locked = false; this.mouse = [false, false, false]; this.down.clear(); this.onLockChange && this.onLockChange(false); }
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
   held(action) { const b = this.binds[action]; return b ? b.some(c => this.down.has(c)) : false; }
   hit(action) { const b = this.binds[action]; return b ? b.some(c => this.pressed.has(c)) : false; }
   endFrame() {
