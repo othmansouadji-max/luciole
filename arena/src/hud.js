@@ -137,7 +137,7 @@ export class HUD {
     else if (!p.alive) {
       const r = game.respawnIn();
       if (game.mode === 'dm') big = r !== null ? `Réapparition dans ${Math.ceil(r)}` : '';
-      else big = `Éliminé — ${p.placement}e place` + (spec ? `<br><span style="font-size:16px;font-weight:600">Tu observes ${esc(spec.name)} · Échap pour quitter</span>` : '');
+      else big = (p.placement ? `Éliminé — ${p.placement}e place` : 'En attente de la prochaine manche') + (spec ? `<br><span style="font-size:16px;font-weight:600">Tu observes ${esc(spec.name)} · Échap pour quitter</span>` : '');
     } else if (p.protectedNow) big = '<span style="font-size:18px">Protection d\'apparition</span>';
     if (this._big !== big) { $('bigmsg').innerHTML = big; this._big = big; }
     // invite de ramassage

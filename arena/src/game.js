@@ -40,6 +40,7 @@ class Zone {
       if (this.stage === 'wait' && this.t <= 0) {
         this.stage = 'shrink'; this.t = ph.shrink; this.from = { c: this.center.clone(), r: this.radius };
         this.game.hud.notify('La zone se resserre !'); sound.zone();
+        this.game.emit({ e: 'n', m: 'La zone se resserre !', z: 1 });
       } else if (this.stage === 'shrink') {
         const k = 1 - Math.max(0, this.t) / ph.shrink;
         this.center.lerpVectors(this.from.c, this.next.c, k);
@@ -104,17 +105,20 @@ class Pickup {
   remove() { this.active = false; this.dead = true; this.game.scene.remove(this.mesh); }
 }
 
+export { Zone, Pickup };
 export class Game {
   constructor({ scene, camera, world, nav, fx, hud, input, mapData }) {
     Object.assign(this, { scene, camera, world, nav, fx, hud, input, mapData });
     this.fighters = []; this.bots = []; this.pickups = []; this.rockets = [];
     this.time = 0; this.running = false; this.over = false;
     this.respawnQueue = [];
+    this.role = 'solo';
     this.rocketGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.5, 6); this.rocketGeo.rotateX(Math.PI / 2);
     this.rocketMat = new THREE.MeshLambertMaterial({ color: 0x9a9a6a, emissive: 0x332200 });
   }
 
-  start(opts, playerName = 'Toi') {
+  // remotes : joueurs en ligne [{ peerId, name }] (hôte uniquement)
+  start(opts, playerName = 'Toi', remotes = []) {
     this.cleanup();
     this.opts = opts;
     this.mode = opts.mode;
@@ -126,15 +130,20 @@ export class Game {
     this.player = pl; this.fighters.push(pl);
     this.ctrl = new PlayerController(this, pl, this.input, this.camera);
     this.ctrl.sens = opts.sens; this.ctrl.invertY = opts.invertY; this.ctrl.baseFov = opts.fov;
+    // joueurs en ligne
+    const cols = BOT_COLORS.slice();
+    for (const r of remotes) this.addRemote(r.peerId, r.name, cols.shift());
     // bots
-    const names = shuffle(BOT_NAMES.slice()), cols = shuffle(BOT_COLORS.slice());
+    const names = shuffle(BOT_NAMES.filter(n => !this.fighters.some(f => f.name === n))); shuffle(cols);
     for (let i = 0; i < opts.bots; i++) {
       const b = new Fighter(this, { name: names[i % names.length], color: cols[i % cols.length], isBot: true });
       b.brain = new BotBrain(this, b, this.diff);
       this.fighters.push(b); this.bots.push(b);
     }
+    this.fighters.forEach((f, i) => { f.id = i; });
+    this.nextId = this.fighters.length;
     // ramassables
-    for (const [x, y, z, type] of this.mapData.pickups) this.pickups.push(new Pickup(this, x, y, z, type));
+    for (const [x, y, z, type] of this.mapData.pickups) this.addPickup(x, y, z, type, true);
     // zone
     if (this.mode === 'br') this.zone = new Zone(this, MODES.br);
     // apparitions
@@ -144,6 +153,22 @@ export class Game {
     this.killfeed = [];
     this.hud.reset(this);
   }
+
+  addRemote(peerId, name, color) {
+    const f = new Fighter(this, { name, color: color ?? 0xff66cc, isBot: false });
+    f.remote = peerId;
+    this.fighters.push(f);
+    return f;
+  }
+  addPickup(x, y, z, type, respawn) {
+    const p = new Pickup(this, x, y, z, type, respawn);
+    p.id = this.pickupId = (this.pickupId || 0) + 1;
+    this.pickups.push(p);
+    this.pickupsDirty = true;
+    return p;
+  }
+  emit() {} // réseau : surchargé par NetGame
+  byId(id) { return this.fighters.find(f => f.id === id); }
 
   cleanup() {
     for (const f of this.fighters) this.scene.remove(f.model.root);
@@ -180,6 +205,7 @@ export class Game {
     const p = this.findSpawn(extra);
     f.spawnAt(p, Math.atan2(p.x, p.z) + (Math.random() - 0.5));
     if (f.brain) f.brain.reset();
+    if (f.remote) this.emit({ e: 'sp', p: [p.x, p.y, p.z], y: f.yaw }, f);
   }
 
   // ---------------- tir ----------------
@@ -195,10 +221,16 @@ export class Game {
     return { t, fighter: who, head, wall: who ? null : wh };
   }
 
-  hitscan(shooter, origin, dir, w, muzzle, showTracer) {
+  hitscan(shooter, origin, dir, w, muzzle, showTracer, first) {
     const hit = this.trace(origin, dir, w.range, shooter);
     const end = origin.clone().addScaledVector(dir, hit ? hit.t : w.range);
     if (showTracer) this.fx.tracer(muzzle, end, w.scope ? 0xffffff : 0xfff3b0, w.scope ? 0.25 : 0.06);
+    if (showTracer || hit) {
+      const ev = { e: 's', s: shooter.id, m: r3(muzzle), x: r3(end), h: !hit ? 0 : hit.fighter ? 2 : 1, tr: showTracer ? 1 : 0 };
+      if (first) ev.w = shooter.current;
+      if (hit && !hit.fighter) ev.n = hit.wall && hit.wall !== 'ground' ? hit.wall.axis * 2 + (hit.wall.sign > 0 ? 1 : 0) : 3;
+      this.emit(ev);
+    }
     if (!hit) return;
     if (hit.fighter) {
       const [f0, f1, mn] = w.falloff;
@@ -210,6 +242,7 @@ export class Game {
       if (dealt > 0) {
         this.fx.burst(end, 0xc0262b, hit.head ? 10 : 5, 3, 0.4);
         if (shooter === this.player) { this.hud.hitmarker(hit.head, before && !victim.alive); sound.hit(hit.head); }
+        else if (shooter.remote) this.emit({ e: 'hm', h: hit.head ? 1 : 0, k: before && !victim.alive ? 1 : 0 }, shooter);
       } else if (victim.protectedNow) this.fx.burst(end, 0x88ccff, 4, 2, 0.3);
     } else {
       // impact mur / sol
@@ -226,6 +259,7 @@ export class Game {
     m.position.copy(muzzle);
     m.lookAt(muzzle.clone().add(dir));
     this.scene.add(m);
+    this.emit({ e: 's', s: shooter.id, m: r3(muzzle), x: r3(muzzle), h: 0, tr: 0, w: 'rocket' });
     // si la bouche est dans un mur, faire partir depuis l'œil
     const start = this.world.free(muzzle.x - 0.05, muzzle.y - 0.05, muzzle.z - 0.05, muzzle.x + 0.05, muzzle.y + 0.05, muzzle.z + 0.05) ? muzzle : eye;
     m.position.copy(start);
@@ -254,6 +288,7 @@ export class Game {
     const P = WEAPONS.rocket.projectile, R = P.radius;
     this.fx.explosion(p, R);
     sound.explosion(p);
+    this.emit({ e: 'x', p: r3(p) });
     if (this.player.alive) {
       const d = this.player.pos.distanceTo(p);
       if (d < 30) this.ctrl.shake = Math.min(1, this.ctrl.shake + (1 - d / 30) * 0.9);
@@ -271,11 +306,14 @@ export class Game {
       if (f === owner) dmg *= P.selfDamageMult;
       // recul
       const kb = P.knockback * (1 - d / R * 0.6);
-      f.vel.x += dir.x * kb; f.vel.z += dir.z * kb; f.vel.y += Math.max(3, dir.y * kb + kb * 0.4);
+      const ky = Math.max(3, dir.y * kb + kb * 0.4);
+      f.vel.x += dir.x * kb; f.vel.z += dir.z * kb; f.vel.y += ky;
       f.grounded = false;
+      if (f.remote) this.emit({ e: 'kb', v: [dir.x * kb, ky, dir.z * kb] }, f);
       const before = f.alive;
       const dealt = f.takeDamage(dmg, owner, { weapon: 'rocket', from: p.clone(), explosion: true });
       if (owner === this.player && f !== owner && dealt > 0) { this.hud.hitmarker(false, before && !f.alive); sound.hit(false); }
+      else if (owner && owner.remote && f !== owner && dealt > 0) this.emit({ e: 'hm', h: 0, k: before && !f.alive ? 1 : 0 }, owner);
     }
     this.alertNoise({ pos: p, isRocket: true });
   }
@@ -311,10 +349,12 @@ export class Game {
       if (f.shield >= PLAYER.maxShield) return false;
       ok = f.addShield(PICKUPS.shield.amount); msg = `+${PICKUPS.shield.amount} bouclier`;
     } else if (p.type === 'ammo') {
-      ok = f.addAmmo(PICKUPS.ammo.fraction); msg = 'Munitions';
+      ok = f.addAmmo(PICKUPS.ammo.fraction) || !!f.remote; msg = 'Munitions';
     }
     if (!ok) return false;
     p.take();
+    this.pickupsDirty = true;
+    if (f.remote) this.emit({ e: 'pk', t: p.type, m: msg }, f);
     if (f === this.player) {
       if (p.type === 'medkit' || p.type === 'shield') sound.heal(); else sound.pickup();
       this.hud.notify(msg, 1.2);
@@ -338,14 +378,15 @@ export class Game {
     else if (this.mode === 'dm' && !info.zone) victim.kills = Math.max(0, victim.kills - 1);
     this.hud.killfeed(self ? null : attacker, victim, info.zone ? 'zone' : info.weapon, info.head);
     victim.killedBy = self ? null : attacker;
+    this.emit({ e: 'k', a: self ? -1 : attacker.id, v: victim.id, w: info.zone ? 'zone' : info.weapon, h: info.head ? 1 : 0 });
     if (attacker === this.player && !self) { sound.kill(); this.hud.notify(`Tu as éliminé ${victim.name}`, 1.6); }
     // lâcher l'arme courante
     if (victim.current !== 'pistol') {
-      const p = new Pickup(this, victim.pos.x, victim.pos.y, victim.pos.z, victim.current, false);
-      this.pickups.push(p);
+      this.addPickup(victim.pos.x, victim.pos.y, victim.pos.z, victim.current, false);
     }
-    if (Math.random() < 0.5) this.pickups.push(new Pickup(this, victim.pos.x + 0.8, victim.pos.y, victim.pos.z, Math.random() < 0.5 ? 'medkit' : 'ammo', false));
+    if (Math.random() < 0.5) this.addPickup(victim.pos.x + 0.8, victim.pos.y, victim.pos.z, Math.random() < 0.5 ? 'medkit' : 'ammo', false);
     if (victim === this.player) this.hud.notify(self ? 'Tu t\'es éliminé' : `Éliminé par ${attacker.name}`, 2.5);
+    if (victim.remote) this.emit({ e: 'die', at: this.mode === 'dm' ? this.time + PLAYER.respawnDelay : null }, victim);
     if (this.mode === 'dm') {
       this.respawnQueue.push({ f: victim, t: this.time + PLAYER.respawnDelay });
       if (!self && attacker.kills >= this.opts.killTarget) this.finish(attacker);
@@ -363,6 +404,7 @@ export class Game {
     this.over = true;
     this.winner = winner;
     if (winner) winner.placement = 1;
+    this.emit({ e: 'over', w: winner ? winner.id : -1 });
     setTimeout(() => this.onEnd && this.onEnd(), 2200);
   }
 
@@ -385,6 +427,7 @@ export class Game {
       if (p.dead) this.pickups.splice(i, 1);
     }
     if (this.zone && !this.over) this.zone.update(dt);
+    if (this.hostTick) this.hostTick(dt);
     // réapparitions
     for (let i = this.respawnQueue.length - 1; i >= 0; i--) {
       const r = this.respawnQueue[i];
@@ -417,4 +460,5 @@ export class Game {
   }
 }
 
+export const r3 = (v) => [Math.round(v.x * 100) / 100, Math.round(v.y * 100) / 100, Math.round(v.z * 100) / 100];
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; }

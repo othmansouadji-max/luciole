@@ -44,7 +44,7 @@ export class Fighter {
     this.alive = true;
     this.protectUntil = this.game.time + PLAYER.spawnProtection;
     this.model.root.visible = true;
-    this.model.nameTag.visible = this.isBot;
+    this.model.nameTag.visible = this !== this.game.player;
     this.model.deathT = 0;
   }
 
@@ -181,15 +181,17 @@ export class Fighter {
     this.game.fx.muzzle(muzzle);
     sound.shot(w.sound, this.pos);
     this.model.kick = 1;
+    const dirs = [];
     if (w.projectile) {
-      const d = jitter(dir, spread);
+      const d = jitter(dir, spread); dirs.push(d);
       this.game.spawnRocket(this, muzzle.clone(), d, origin.clone());
     } else {
       for (let i = 0; i < w.pellets; i++) {
-        const d = jitter(dir, spread);
-        this.game.hitscan(this, origin, d, w, muzzle, i === 0 || i % 3 === 0);
+        const d = jitter(dir, spread); dirs.push(d);
+        this.game.hitscan(this, origin, d, w, muzzle, i === 0 || i % 3 === 0, i === 0);
       }
     }
+    if (this.game.role === 'client' && this === this.game.player) this.game.sendShot(origin, dirs);
     this.spreadExtra = Math.min(w.spreadMax, this.spreadExtra + w.spreadPerShot);
     this.burst++;
     this.game.alertNoise(this);
