@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le Château de Morvenne</title>
+<style>
+  :root { --ink: #d8cdb4; --dim: #8a7f6a; --blood: #7a1418; --gold: #b0904a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: var(--ink); font-family: Georgia, 'Palatino Linotype', 'Book Antiqua', serif; user-select: none; }
+  canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .screen { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; z-index: 20; }
+  .screen.on { display: flex; }
+  .dark { background: radial-gradient(ellipse at center, rgba(20,12,10,0.88), rgba(0,0,0,0.97)); }
+  h1 { font-weight: normal; font-size: clamp(32px, 6vw, 64px); letter-spacing: 0.12em; margin: 0 0 6px; color: #e2d6bc; text-shadow: 0 0 24px rgba(160,40,30,0.5); font-variant: small-caps; }
+  .sub { color: var(--dim); font-style: italic; margin-bottom: 36px; letter-spacing: 0.05em; }
+  button, .btn { background: transparent; color: var(--ink); border: 1px solid #4a3a2a; padding: 10px 26px; margin: 5px; font: inherit; font-size: 18px; min-width: 260px; cursor: pointer; letter-spacing: 0.06em; transition: 0.2s; }
+  button:hover, button.sel { border-color: var(--gold); color: #fff; background: rgba(120,30,20,0.25); }
+  button:disabled { opacity: 0.35; cursor: default; }
+  .row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+  .seg button { min-width: 120px; font-size: 15px; padding: 7px 14px; }
+  .panel { width: min(640px, 92vw); max-height: 86vh; overflow-y: auto; padding: 22px 30px; border: 1px solid #3a2c20; background: rgba(8,6,5,0.92); }
+  .opt { display: flex; align-items: center; justify-content: space-between; margin: 10px 0; gap: 16px; }
+  .opt input[type=range] { width: 50%; accent-color: var(--blood); }
+  .opt input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--blood); }
+  .keybtn { min-width: 110px; padding: 4px 10px; font-size: 14px; margin: 0; }
+  h2 { font-weight: normal; letter-spacing: 0.1em; font-variant: small-caps; color: #e2d6bc; margin: 0 0 12px; }
+  .hint { color: var(--dim); font-size: 13px; font-style: italic; }
+  /* prologue */
+  #prologue { background: #000; cursor: pointer; }
+  #prologueText { max-width: 720px; padding: 0 30px; font-size: clamp(18px, 2.4vw, 26px); line-height: 1.6; text-align: center; white-space: pre-line; opacity: 0; transition: opacity 1.2s; }
+  #prologueText.on { opacity: 1; }
+  #prologue .hint { position: absolute; bottom: 40px; }
+  /* HUD */
+  #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; display: none; }
+  #hud.on { display: block; }
+  #oil { position: absolute; left: 28px; bottom: 26px; display: flex; align-items: center; gap: 10px; opacity: 0.85; }
+  #oilBar { width: 150px; height: 6px; background: rgba(255,255,255,0.08); border: 1px solid rgba(200,160,90,0.3); }
+  #oilFill { height: 100%; width: 100%; background: linear-gradient(90deg, #8a4a10, #d89a3a); transition: width 0.3s; }
+  #lanternIcon { width: 22px; height: 30px; }
+  #lanternIcon.off { opacity: 0.3; }
+  #stamina { position: absolute; left: 60px; bottom: 18px; width: 150px; height: 2px; background: rgba(200,200,200,0.4); opacity: 0; transition: opacity 0.4s; }
+  #crouchIcon { position: absolute; left: 218px; bottom: 21px; font-size: 13px; color: var(--dim); display: none; }
+  #dot { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: rgba(230,220,200,0.45); }
+  #prompt { position: absolute; left: 50%; top: 56%; transform: translateX(-50%); font-size: 17px; text-shadow: 0 0 6px #000, 0 0 2px #000; opacity: 0; transition: opacity 0.15s; white-space: nowrap; }
+  #prompt b { border: 1px solid var(--ink); padding: 0 6px; margin-right: 8px; font-weight: normal; font-size: 14px; }
+  #toasts { position: absolute; left: 50%; top: 14%; transform: translateX(-50%); text-align: center; width: min(760px, 90vw); }
+  .toast { margin: 6px auto; padding: 6px 14px; font-size: 17px; text-shadow: 0 0 8px #000, 0 0 3px #000; animation: fadein 0.4s; transition: opacity 0.8s; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(-6px); } }
+  #subtitle { position: absolute; left: 50%; bottom: 13%; transform: translateX(-50%); font-style: italic; font-size: 20px; color: #c8d0e0; text-shadow: 0 0 6px #000, 0 0 3px #000; opacity: 0; transition: opacity 0.6s; text-align: center; width: 90vw; }
+  #hideMask { position: absolute; inset: 0; display: none; }
+  #hideMask.on { display: block; }
+  #hideMask.wardrobe { background: linear-gradient(90deg, #000 0%, #000 calc(50% - 70px), rgba(0,0,0,0.35) calc(50% - 40px), rgba(0,0,0,0) calc(50% - 10px), rgba(0,0,0,0) calc(50% + 10px), rgba(0,0,0,0.35) calc(50% + 40px), #000 calc(50% + 70px)); }
+  #hideMask.chest { background: linear-gradient(180deg, #000 0%, #000 calc(45% - 40px), rgba(0,0,0,0.3) calc(45% - 18px), rgba(0,0,0,0) 45%, rgba(0,0,0,0.3) calc(45% + 18px), #000 calc(45% + 40px)); }
+  #breath { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); width: 220px; text-align: center; font-size: 13px; color: var(--dim); }
+  #breathBar { height: 4px; background: rgba(255,255,255,0.1); margin-top: 6px; }
+  #breathFill { height: 100%; background: #8aa0c0; width: 100%; }
+  /* lecteur de documents */
+  .paper { width: min(620px, 92vw); max-height: 84vh; overflow-y: auto; padding: 34px 44px; background: linear-gradient(160deg, #d9ccaa, #c2b28a); color: #2a1e12; box-shadow: 0 0 60px #000, inset 0 0 70px rgba(80,50,20,0.45); font-size: 17px; line-height: 1.55; white-space: pre-line; }
+  .paper h3 { margin: 0 0 14px; font-weight: normal; font-variant: small-caps; letter-spacing: 0.08em; font-size: 22px; white-space: normal; }
+  .paper canvas { display: block; margin: 0 auto 14px; width: 256px; image-rendering: auto; box-shadow: 0 2px 8px rgba(0,0,0,0.4); }
+  .closehint { margin-top: 14px; color: var(--dim); font-size: 14px; }
+  /* journal */
+  #journal .panel { width: min(760px, 94vw); height: 76vh; display: flex; flex-direction: column; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tabs div { padding: 6px 16px; border-bottom: 2px solid transparent; color: var(--dim); }
+  .tabs div.on { border-color: var(--blood); color: var(--ink); }
+  #jbody { flex: 1; overflow-y: auto; line-height: 1.6; }
+  .obj { margin: 6px 0; }
+  .obj.done { color: #5a5446; text-decoration: line-through; }
+  .doc { padding: 5px 10px; margin: 2px 0; border-left: 2px solid transparent; cursor: pointer; }
+  .doc.sel { border-color: var(--gold); background: rgba(120,90,40,0.12); }
+  .doc.missing { color: #4a443a; cursor: default; }
+  /* coffre */
+  .digits { display: flex; gap: 14px; justify-content: center; margin: 20px 0; }
+  .digit { width: 62px; height: 84px; border: 1px solid #5a4a30; display: flex; align-items: center; justify-content: center; font-size: 46px; background: #0d0a08; cursor: pointer; }
+  .digit.sel { border-color: var(--gold); box-shadow: 0 0 12px rgba(200,150,60,0.4); }
+  /* fondu */
+  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 15; transition: opacity 0.2s; }
+  #white { position: fixed; inset: 0; background: #fff8e8; opacity: 0; pointer-events: none; z-index: 16; }
+  #caughtText { position: fixed; left: 50%; top: 45%; transform: translateX(-50%); font-size: 26px; font-style: italic; z-index: 17; opacity: 0; transition: opacity 1s; color: #c8b8a8; pointer-events: none; text-align: center; }
+  #end .panel { text-align: center; }
+  #endText { white-space: pre-line; line-height: 1.6; text-align: left; margin: 16px 0; }
+  #endStats { color: var(--gold); margin: 14px 0; }
+  #letter { display: none; margin: 18px auto; text-align: left; }
+  #resume { cursor: pointer; }
+  #loading { position: fixed; inset: 0; background: #000; display: flex; align-items: center; justify-content: center; z-index: 50; color: var(--dim); font-style: italic; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="loading">Le brouillard se lève…</div>
+
+<!-- Menu principal -->
+<div id="menu" class="screen dark">
+  <h1>Le Château de Morvenne</h1>
+  <div class="sub">Automne 1923 — une berceuse inachevée</div>
+  <button id="bNew">Nouvelle partie</button>
+  <button id="bContinue">Continuer</button>
+  <div class="row seg" id="diffRow" style="margin:10px 0">
+    <button data-d="facile">Facile</button><button data-d="normal">Normal</button><button data-d="cauchemar">Cauchemar</button>
+  </div>
+  <div class="hint" id="diffHint"></div>
+  <button id="bOptions" style="margin-top:14px">Options</button>
+  <button id="bControls">Commandes</button>
+  <div class="hint" style="margin-top:26px">Casque recommandé. Une partie dure environ 25 minutes.</div>
+</div>
+
+<!-- Options -->
+<div id="options" class="screen dark">
+  <div class="panel">
+    <h2>Options</h2>
+    <div class="opt"><span>Luminosité</span><input type="range" id="oBright" min="0.6" max="1.8" step="0.05"></div>
+    <div class="opt"><span>Sensibilité de la souris</span><input type="range" id="oSens" min="0.2" max="3" step="0.05"></div>
+    <div class="opt"><span>Volume</span><input type="range" id="oVol" min="0" max="1" step="0.05"></div>
+    <div class="opt"><span>Réduire les flashs et secousses</span><input type="checkbox" id="oReduce"></div>
+    <div class="opt"><span>Sous-titres des murmures</span><input type="checkbox" id="oSubs"></div>
+    <div class="opt"><span>Inverser l'axe vertical</span><input type="checkbox" id="oInvert"></div>
+    <h2 style="margin-top:20px">Touches</h2>
+    <div class="hint" style="margin-bottom:8px">Par défaut, la position physique est utilisée : ZQSD sur AZERTY, WASD sur QWERTY. Cliquez pour réaffecter.</div>
+    <div id="binds"></div>
+    <div class="row" style="margin-top:16px"><button id="bResetKeys" style="min-width:160px">Touches par défaut</button><button id="bOptBack" style="min-width:160px">Retour</button></div>
+  </div>
+</div>
+
+<!-- Commandes -->
+<div id="controls" class="screen dark">
+  <div class="panel">
+    <h2>Commandes</h2>
+    <div id="controlsList" style="line-height:1.9"></div>
+    <p class="hint">Aucun combat. Si la Veilleuse vous attrape, vous reprenez au dernier feu allumé (cheminées, candélabres) avec un peu moins d'huile.<br>
+    Lanterne éteinte, vous voyez à peine… mais elle vous voit moins. Courir fait du bruit, s'accroupir est silencieux.</p>
+    <div class="row"><button id="bCtrlBack">Retour</button></div>
+  </div>
+</div>
+
+<!-- Prologue -->
+<div id="prologue" class="screen"><div id="prologueText"></div><div class="hint">Cliquez ou appuyez sur Espace pour continuer</div></div>
+
+<!-- HUD -->
+<div id="hud">
+  <div id="dot"></div>
+  <div id="prompt"></div>
+  <div id="toasts"></div>
+  <div id="subtitle"></div>
+  <div id="hideMask"><div id="breath">Souffle<div id="breathBar"><div id="breathFill"></div></div><div id="hideTip" style="margin-top:6px"></div></div></div>
+  <div id="oil">
+    <svg id="lanternIcon" viewBox="0 0 22 30"><path d="M7 3h8M11 0v3M5 6h12l-1 18H6zM4 25h14v3H4z" fill="none" stroke="#c8a060" stroke-width="1.5"/><ellipse cx="11" cy="15" rx="2.5" ry="4" fill="#e8a040"/></svg>
+    <div id="oilBar"><div id="oilFill"></div></div>
+  </div>
+  <div id="stamina"></div>
+  <div id="crouchIcon">accroupi</div>
+</div>
+
+<!-- Lecteur de document -->
+<div id="reader" class="screen dark"><div class="paper" id="paper"></div><div class="closehint">[E] ou clic pour fermer</div></div>
+
+<!-- Journal -->
+<div id="journal" class="screen dark">
+  <div class="panel">
+    <div class="tabs"><div data-t="0">Objectifs</div><div data-t="1">Documents</div><div data-t="2">Objets</div></div>
+    <div id="jbody"></div>
+    <div class="hint" style="margin-top:10px">← → onglets · ↑ ↓ choisir · [E] lire · [Tab] fermer</div>
+  </div>
+</div>
+
+<!-- Coffre -->
+<div id="safe" class="screen dark">
+  <div class="panel" style="text-align:center">
+    <h2>Le coffre de la Comtesse</h2>
+    <div class="hint">Quatre molettes de laiton.</div>
+    <div class="digits" id="digits"></div>
+    <div class="hint">← → choisir · ↑ ↓ tourner · [E] valider · [Tab] renoncer</div>
+  </div>
+</div>
+
+<!-- Choix -->
+<div id="choice" class="screen dark">
+  <div class="panel" style="text-align:center"><p id="choiceText" style="font-size:19px;line-height:1.6"></p><div id="choiceOpts"></div><div class="hint">↑ ↓ choisir · [E] confirmer</div></div>
+</div>
+
+<!-- Pause -->
+<div id="pause" class="screen dark">
+  <h1 style="font-size:40px">Pause</h1>
+  <button id="bResume">Reprendre</button>
+  <button id="bPauseOpt">Options</button>
+  <button id="bPauseCtrl">Commandes</button>
+  <button id="bQuit">Menu principal</button>
+  <div class="hint" style="margin-top:20px">Votre progression est enregistrée à chaque feu allumé.</div>
+</div>
+
+<!-- Reprise après perte du pointeur -->
+<div id="resume" class="screen dark"><h2>Cliquez pour reprendre</h2></div>
+
+<!-- Fin -->
+<div id="end" class="screen dark">
+  <div class="panel">
+    <h2 id="endTitle"></h2>
+    <div id="endText"></div>
+    <div id="letter" class="paper"></div>
+    <div id="endStats"></div>
+    <button id="bEndMenu">Menu principal</button>
+  </div>
+</div>
+
+<div id="fade"></div>
+<div id="white"></div>
+<div id="caughtText"></div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
