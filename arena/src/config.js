@@ -46,11 +46,35 @@ export const WEAPONS = {
     mag: 1, reserve: 8, startReserve: 4, reload: 2.3,
     spread: 0.004, spreadMove: 0.01, spreadPerShot: 0, spreadMax: 0.02, spreadRecover: 0.2,
     recoil: 0.06, recoilGrow: 0, pellets: 1, range: 200, falloff: [999, 1000, 1],
-    projectile: { speed: 38, radius: 5.5, knockback: 16, selfDamageMult: 0.5 },
+    projectile: { speed: 38, radius: 5.5, knockback: 16, selfDamageMult: 0.5, color: 0x9a9a6a },
     zoom: 1.3, adsSpread: 0.7, moveMult: 0.85, color: 0x4f5a1c, length: 1.05, sound: 'rocket',
   },
+  // ---- Armes « cheatées » (mode Zombies) ----
+  minigun: {
+    slot: 7, name: 'Minigun laser', damage: 38, headMult: 1.5, rpm: 1500, auto: true, cheat: true,
+    mag: 300, reserve: 1500, startReserve: 900, reload: 2.2,
+    spread: 0.01, spreadMove: 0.008, spreadPerShot: 0.0004, spreadMax: 0.03, spreadRecover: 0.3,
+    recoil: 0.0015, recoilGrow: 0, pellets: 1, range: 160, falloff: [999, 1000, 1],
+    zoom: 1.3, adsSpread: 0.6, moveMult: 0.95, color: 0xff2bd6, tracer: 0xff4ff0, length: 0.95, sound: 'minigun',
+  },
+  plasma: {
+    slot: 8, name: 'Canon plasma', damage: 160, headMult: 1, rpm: 320, auto: true, cheat: true,
+    mag: 40, reserve: 400, startReserve: 240, reload: 1.6,
+    spread: 0.006, spreadMove: 0.008, spreadPerShot: 0.002, spreadMax: 0.03, spreadRecover: 0.3,
+    recoil: 0.01, recoilGrow: 0, pellets: 1, range: 200, falloff: [999, 1000, 1],
+    projectile: { speed: 75, radius: 4.5, knockback: 9, selfDamageMult: 0, color: 0x30ffe0 },
+    zoom: 1.3, adsSpread: 0.6, moveMult: 0.95, color: 0x20c8b0, length: 0.85, sound: 'plasma',
+  },
+  railgun: {
+    slot: 9, name: 'Railgun', damage: 450, headMult: 2, rpm: 100, auto: false, cheat: true, pierce: true,
+    mag: 12, reserve: 120, startReserve: 72, reload: 1.4,
+    spread: 0.002, spreadMove: 0.004, spreadPerShot: 0, spreadMax: 0.01, spreadRecover: 0.3,
+    recoil: 0.03, recoilGrow: 0, pellets: 1, range: 300, falloff: [999, 1000, 1],
+    zoom: 2.5, adsSpread: 0.5, moveMult: 1.0, color: 0x4d7cff, tracer: 0x6fb6ff, tracerLife: 0.4, length: 1.1, sound: 'railgun',
+  },
 };
-export const WEAPON_ORDER = ['pistol', 'smg', 'ar', 'shotgun', 'sniper', 'rocket'];
+export const WEAPON_ORDER = ['pistol', 'smg', 'ar', 'shotgun', 'sniper', 'rocket', 'minigun', 'plasma', 'railgun'];
+export const NORMAL_WEAPONS = WEAPON_ORDER.slice(0, 6);
 
 // Difficulté des bots
 export const DIFFICULTY = {
@@ -78,6 +102,18 @@ export const PICKUPS = {
 
 export const MODES = {
   dm: { label: 'Mêlée générale', killTarget: 20, duration: 300 },
+  team: { label: 'Équipe contre bots' },
+  duel: { label: '1 contre 1' },
+  zombie: {
+    label: 'Zombies',
+    firstBreak: 6, breakTime: 10,
+    // effectif d'une vague : (base + vague × parVague) × (0,7 + 0,3 × joueurs)
+    base: 5, perWave: 3, maxAlive: 22,
+    health: (w) => 45 + w * 20, speed: (w) => Math.min(8, 3.4 + w * 0.32), damage: (w) => 10 + w * 2.5,
+    runnerFrom: 4, runnerChance: 0.22, bossEvery: 5,
+    boss: (w) => ({ health: 700 + w * 160, speed: 3.6 + w * 0.05, damage: 35 + w * 3 }),
+    unlocks: { 1: 'minigun', 3: 'plasma', 5: 'railgun' },
+  },
   br: {
     label: 'Dernier survivant',
     // Phases de la zone : attente, durée de rétrécissement, rayon final, dégâts/s hors zone
@@ -106,12 +142,12 @@ export const DEFAULT_BINDS = {
   forward: ['KeyW'], back: ['KeyS'], left: ['KeyA'], right: ['KeyD'],
   jump: ['Space'], sprint: ['ShiftLeft'], crouch: ['ControlLeft', 'KeyC'],
   reload: ['KeyR'], use: ['KeyE'], scoreboard: ['Tab'],
-  w1: ['Digit1'], w2: ['Digit2'], w3: ['Digit3'], w4: ['Digit4'], w5: ['Digit5'], w6: ['Digit6'],
+  w1: ['Digit1'], w2: ['Digit2'], w3: ['Digit3'], w4: ['Digit4'], w5: ['Digit5'], w6: ['Digit6'], w7: ['Digit7'], w8: ['Digit8'], w9: ['Digit9'],
 };
 export const BIND_LABELS = {
   forward: 'Avancer', back: 'Reculer', left: 'Gauche', right: 'Droite', jump: 'Sauter', sprint: 'Sprint',
   crouch: 'S\'accroupir', reload: 'Recharger', use: 'Ramasser', scoreboard: 'Scores',
-  w1: 'Pistolet', w2: 'SMG', w3: 'Fusil d\'assaut', w4: 'Fusil à pompe', w5: 'Sniper', w6: 'Lance-roquettes',
+  w1: 'Pistolet', w2: 'SMG', w3: 'Fusil d\'assaut', w4: 'Fusil à pompe', w5: 'Sniper', w6: 'Lance-roquettes', w7: 'Minigun laser', w8: 'Canon plasma', w9: 'Railgun',
 };
 
 export const MAP_HALF = 60;

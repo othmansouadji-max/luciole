@@ -4,6 +4,16 @@ Jeu de tir à la troisième personne, low-poly, dans le navigateur. Pas de const
 
 **Jouer hors ligne** : ouvrir `dist/index.html` (fichier unique autonome) par double-clic.
 
+## Modes de jeu (solo ou en salon)
+
+- **Mêlée générale** : chacun pour soi, premier au nombre d'éliminations ou meilleur score au temps.
+- **Dernier survivant** : une vie, zone qui rétrécit.
+- **Équipe contre bots** : les joueurs humains ensemble contre les bots, pas de tir allié.
+- **1 contre 1** : contre ton ami en salon, ou contre un bot en solo.
+- **Zombies** : vagues de plus en plus dures (nombre, vitesse, résistance, coureurs dès la vague 4, Mastodonte toutes les 5 vagues). Armes cheatées débloquées : Minigun laser (vague 1), Canon plasma (vague 3), Railgun perforant (vague 5), touches 7-8-9. Les joueurs tombés reviennent à la vague suivante ; partie perdue quand tout le monde est à terre.
+
+Réglages des vagues et des armes dans `src/config.js` (`MODES.zombie`, `WEAPONS`).
+
 ## Jouer en ligne avec des amis
 
 1. Un joueur clique **Créer un salon** : un code de 5 caractères s'affiche.
@@ -46,4 +56,5 @@ Ctrl+W ferme l'onglet dans certains navigateurs : `C` est donc aussi lié à « 
 - `fighter.js` — joueur et bots : santé, bouclier, inventaire, tir, dispersion.
 - `game.js` — modes (mêlée générale, dernier survivant), roquettes/explosions, bonus, réapparitions.
 - `net.js` — salons et connexions WebRTC. `netgame.js` — synchronisation hôte / invités.
+- `zombie.js` — IA des zombies et gestion des vagues.
 - `player.js` — contrôles et caméra par-dessus l'épaule. `hud.js` — interface. `audio.js` — sons Web Audio.

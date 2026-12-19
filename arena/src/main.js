@@ -66,6 +66,13 @@ window.__game = game; // débogage
 sound.setVolume(S.volume / 100);
 $('loading').remove();
 
+const MODE_DESC = {
+  dm: 'Chacun pour soi contre tout le monde. Premier au nombre d\'éliminations.',
+  br: 'Une seule vie, une zone qui rétrécit. Le dernier debout gagne.',
+  team: 'Les joueurs humains font équipe contre une armée de bots. Pas de tir allié.',
+  duel: 'Toi contre ton pote (en salon), ou contre un bot (en solo). Pas d\'autres bots.',
+  zombie: 'Ensemble contre des vagues de zombies de plus en plus dures. Armes cheatées : Minigun, Plasma, Railgun.',
+};
 // ---------- écrans ----------
 let screen = 'menu';
 function showScreen(name) {
@@ -90,7 +97,12 @@ function refreshMenu() {
   $('sens').value = S.sens; $('sensv').textContent = Number(S.sens).toFixed(1);
   $('fov').value = S.fov; $('fovv').textContent = S.fov;
   $('vol').value = S.volume; $('volv').textContent = S.volume;
-  document.querySelectorAll('.dmonly').forEach(e => e.style.display = S.mode === 'dm' ? '' : 'none');
+  const timed = S.mode === 'dm' || S.mode === 'team' || S.mode === 'duel';
+  document.querySelectorAll('.dmonly').forEach(e => e.style.display = timed ? '' : 'none');
+  document.querySelectorAll('.botsrow').forEach(e => e.style.display = S.mode === 'duel' || S.mode === 'zombie' ? 'none' : '');
+  document.querySelectorAll('.diffrow').forEach(e => e.style.display = S.mode === 'zombie' ? 'none' : '');
+  document.querySelectorAll('.modedesc').forEach(e => { e.textContent = MODE_DESC[S.mode] || ''; });
+  $('lkill').value = S.killTarget; $('lkillv').textContent = S.killTarget;
   document.querySelectorAll('.key[data-k]').forEach(e => { e.textContent = input.binds[e.dataset.k].map(keyLabel).join('/'); });
   renderBinds();
 }
@@ -103,7 +115,7 @@ document.querySelectorAll('[data-opt]').forEach(row => {
   });
 });
 const slider = (id, key, num = Number) => $(id).addEventListener('input', e => { S[key] = num(e.target.value); save(); applySettings(); refreshMenu(); });
-slider('bots', 'bots'); slider('lbots', 'bots'); $('lbots').addEventListener('input', () => lobbyChanged()); slider('kill', 'killTarget'); slider('dur', 'duration'); slider('sens', 'sens'); slider('fov', 'fov'); slider('vol', 'volume');
+slider('bots', 'bots'); slider('lkill', 'killTarget'); $('lkill').addEventListener('input', () => lobbyChanged()); slider('lbots', 'bots'); $('lbots').addEventListener('input', () => lobbyChanged()); slider('kill', 'killTarget'); slider('dur', 'duration'); slider('sens', 'sens'); slider('fov', 'fov'); slider('vol', 'volume');
 
 function applySettings() {
   sound.setVolume(S.volume / 100);
@@ -159,10 +171,20 @@ function showPause(title = 'PAUSE', sub = 'Clique sur Reprendre pour revenir en 
 game.onEnd = () => {
   input.unlock();
   const p = game.player, win = game.winner === p;
-  $('endtitle').textContent = win ? 'VICTOIRE !' : 'DÉFAITE';
-  $('endsub').textContent = game.mode === 'dm'
-    ? `${game.winner ? game.winner.name : '?'} gagne avec ${game.winner ? game.winner.kills : 0} éliminations · Toi : ${p.kills} élim. / ${p.deaths} morts`
-    : win ? `Dernier survivant avec ${p.kills} éliminations !` : `Tu finis ${p.placement || '?'}e · ${p.kills} éliminations · Vainqueur : ${game.winner ? game.winner.name : '?'}`;
+  const M = game.mode;
+  if (M === 'zombie') {
+    $('endtitle').textContent = 'SUBMERGÉS !';
+    $('endsub').textContent = `Vous avez tenu jusqu'à la vague ${game.waves.wave} · Tes éliminations : ${p.kills}`;
+  } else if (M === 'team') {
+    const won = game.winTeam === 'h';
+    $('endtitle').textContent = won ? 'VICTOIRE !' : 'DÉFAITE';
+    $('endsub').textContent = `Ton équipe ${game.teamKills('h')} — ${game.teamKills('b')} Bots · Toi : ${p.kills} élim. / ${p.deaths} morts`;
+  } else {
+    $('endtitle').textContent = win ? 'VICTOIRE !' : 'DÉFAITE';
+    $('endsub').textContent = M === 'br'
+      ? (win ? `Dernier survivant avec ${p.kills} éliminations !` : `Tu finis ${p.placement || '?'}e · ${p.kills} éliminations · Vainqueur : ${game.winner ? game.winner.name : '?'}`)
+      : `${game.winner ? game.winner.name : '?'} gagne avec ${game.winner ? game.winner.kills : 0} éliminations · Toi : ${p.kills} élim. / ${p.deaths} morts`;
+  }
   $('endtable').innerHTML = hud.scoreTable(game);
   const client = net.role === 'client', host = net.role === 'host';
   $('again').classList.toggle('hidden', client);
@@ -245,10 +267,10 @@ function leaveOnline(msg) {
   showScreen('menu');
   netErr(msg || '');
 }
-const MODE_LABEL = { dm: 'Mêlée générale', br: 'Dernier survivant' }, DIFF_LABEL = { easy: 'facile', normal: 'normal', hard: 'difficile' };
+const MODE_LABEL = { dm: 'Mêlée générale', br: 'Dernier survivant', team: 'Équipe contre bots', duel: '1 contre 1', zombie: 'Zombies' }, DIFF_LABEL = { easy: 'facile', normal: 'normal', hard: 'difficile' };
 function broadcastLobby() {
   if (net.role !== 'host') return;
-  net.broadcast({ t: 'lobby', host: cleanName(S.name), players: lobby.map(p => p.name), mode: S.mode, difficulty: S.difficulty, bots: S.bots, running: game.running });
+  net.broadcast({ t: 'lobby', host: cleanName(S.name), players: lobby.map(p => p.name), mode: S.mode, difficulty: S.difficulty, bots: S.bots, running: game.running, desc: MODE_DESC[S.mode] });
 }
 function lobbyChanged() { if (net.role === 'host' && screen === 'lobby') { broadcastLobby(); renderLobby(); } }
 function renderLobby() {
@@ -263,7 +285,7 @@ function renderLobby() {
   } else {
     const L = lobbyInfo;
     names = L ? [L.host + ' (hôte)', ...L.players.map(n => n === cleanName(S.name) ? n + ' (toi)' : n)] : ['Connexion…'];
-    $('lobbysummary').textContent = L ? `${MODE_LABEL[L.mode]} · ${L.bots} bot(s) ${DIFF_LABEL[L.difficulty]}` : '';
+    $('lobbysummary').textContent = L ? `${MODE_LABEL[L.mode]}` + (L.mode === 'duel' || L.mode === 'zombie' ? '' : ` · ${L.bots} bot(s) ${DIFF_LABEL[L.difficulty]}`) + (L.desc ? ` — ${L.desc}` : '') : '';
     $('lobbyhelp').textContent = L && L.running ? 'Une partie est en cours, tu vas la rejoindre…' : 'En attente du lancement par l\'hôte…';
   }
   $('lobbyplayers').innerHTML = '';

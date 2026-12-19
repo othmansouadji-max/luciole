@@ -1,7 +1,7 @@
 // Partie en ligne : l'hôte fait autorité (bots, dégâts, zone, ramassages),
 // chaque invité simule son propre déplacement et envoie ses tirs.
 import * as THREE from 'three';
-import { Game, Zone, Pickup, r3 } from './game.js';
+import { Game, Zone, Pickup, r3, tracerColor, tracerLife } from './game.js';
 import { Fighter } from './fighter.js';
 import { PlayerController } from './player.js';
 import { WEAPONS, WEAPON_ORDER, MODES, PLAYER, BOT_COLORS } from './config.js';
@@ -32,7 +32,9 @@ export class NetGame extends Game {
       pk: this.pickupList(),
     };
   }
-  rosterEntry(o) { return [o.id, o.name, o.color, o.isBot ? 1 : 0, o.remote ? 1 : 0]; }
+  rosterEntry(o) { return [o.id, o.name, o.color, o.isBot ? 1 : 0, o.remote ? 1 : 0, o.team, o.zombie ? 1 : 0, o.scale]; }
+  onFighterAdded(f) { if (this.role === 'host') this.net.broadcast({ t: 'roster', add: [this.rosterEntry(f)] }); }
+  onFighterRemoved(f) { if (this.role === 'host') this.net.broadcast({ t: 'roster', rm: [f.id] }); }
   pickupList() { return this.pickups.filter(p => !p.dead).map(p => [p.id, p.type, r2(p.pos.x), r2(p.pos.y), r2(p.pos.z), p.active ? 1 : 0]); }
 
   emit(ev, to) {
@@ -88,8 +90,9 @@ export class NetGame extends Game {
       f: this.fighters.map(f => [f.id, r2(f.pos.x), r2(f.pos.y), r2(f.pos.z), r4(f.yaw), r4(f.pitch), r2(f.vel.x), r2(f.vel.z),
         (f.alive ? 1 : 0) | (f.crouching ? 2 : 0) | (f.grounded ? 4 : 0) | (f.protectedNow ? 8 : 0) | (f.reloadT > 0 ? 16 : 0),
         WEAPON_ORDER.indexOf(f.current), Math.ceil(f.health), Math.ceil(f.shield), f.kills, f.deaths, Math.round(f.damageDealt), f.placement || 0]),
-      r: this.rockets.map(r => [r2(r.pos.x), r2(r.pos.y), r2(r.pos.z), r4(r.dir.x), r4(r.dir.y), r4(r.dir.z)]),
+      r: this.rockets.map(r => [r2(r.pos.x), r2(r.pos.y), r2(r.pos.z), r4(r.dir.x), r4(r.dir.y), r4(r.dir.z), r.w === 'plasma' ? 1 : 0]),
     };
+    if (this.waves) s.wv = [this.waves.wave, this.waves.state === 'wave' ? 1 : 0, r2(this.waves.t), this.waves.remaining];
     if (this.zone) {
       const z = this.zone;
       s.z = [r2(z.center.x), r2(z.center.z), r2(z.radius), z.next ? r2(z.next.c.x) : 0, z.next ? r2(z.next.c.z) : 0, z.next ? z.next.r : -1, z.stage === 'wait' ? 0 : 1, r2(z.t), z.phase];
@@ -122,6 +125,7 @@ export class NetGame extends Game {
       this.fx.muzzle(muzzle);
       sound.shot(w.sound, f.pos);
       const dirs = m.d.slice(0, w.pellets).map(d => new THREE.Vector3(d[0], d[1], d[2]).normalize());
+      if (!f.weapons[m.w] && w.cheat && this.mode !== 'zombie') return;
       if (w.projectile) this.spawnRocket(f, muzzle.clone(), dirs[0], origin.clone());
       else dirs.forEach((d, i) => this.hitscan(f, origin, d, w, muzzle, i === 0 || i % 3 === 0, i === 0));
       this.alertNoise(f);
@@ -140,27 +144,20 @@ export class NetGame extends Game {
     f.alive = false;
     this.net.broadcast({ t: 'roster', add: [this.rosterEntry(f)] });
     this.net.sendTo(peerId, this.startMsg(f));
-    if (this.mode === 'dm' && !this.over) this.spawn(f);
+    if ((this.respawns() || this.mode === 'zombie') && !this.over) this.spawn(f);
     else this.emit({ e: 'n', m: 'Partie en cours : tu rejoindras la prochaine manche.' }, f);
     this.hud.notify(`${name} a rejoint la partie`, 2);
   }
   removeRemote(peerId) {
     const f = this.fighters.find(o => o.remote === peerId);
     if (!f) return;
-    this.dropFighter(f);
-    this.net.broadcast({ t: 'roster', rm: [f.id] });
+    this.removeFighter(f);
     this.hud.notify(`${f.name} a quitté la partie`, 2);
     if (this.mode === 'br' && !this.over) {
       const alive = this.fighters.filter(o => o.alive);
       if (alive.length <= 1) this.finish(alive[0] || null);
     }
-  }
-  dropFighter(f) {
-    f.alive = false;
-    this.scene.remove(f.model.root);
-    this.fighters = this.fighters.filter(o => o !== f);
-    this.respawnQueue = this.respawnQueue.filter(q => q.f !== f);
-    if (this.spectate === f) this.spectate = null;
+    if (this.mode === 'zombie' && !this.over && !this.fighters.some(o => !o.zombie && o.alive)) this.finish(null);
   }
 
   // ======================= INVITÉ =======================
@@ -168,6 +165,9 @@ export class NetGame extends Game {
     this.cleanup();
     this.net = net; this.role = 'client';
     this.opts = msg.opts; this.mode = msg.opts.mode;
+    this.humanTeam = this.mode === 'team' || this.mode === 'zombie' ? 'h' : null;
+    this.waves = this.mode === 'zombie' ? { wave: 0, state: 'break', t: 0, remaining: 0 } : null;
+    this.winTeam = null;
     this.time = msg.tm; this.over = false; this.running = true;
     this.endTime = msg.end < 0 ? Infinity : msg.end;
     this.respawnAt = null; this.stateT = 0; this.spawnCount = 0;
@@ -180,9 +180,9 @@ export class NetGame extends Game {
     this.rocketMeshes = [];
     this.hud.reset(this);
   }
-  clientAdd([id, name, color, isBot, remote]) {
+  clientAdd([id, name, color, isBot, remote, team, zombie, scale]) {
     if (this.byId(id)) return;
-    const f = new Fighter(this, { name, color, isBot: !!isBot });
+    const f = new Fighter(this, { name, color, isBot: !!isBot, team: team ?? null, zombie: !!zombie, scale: scale || 1 });
     f.id = id; f.remote = !!remote; f.alive = false; f.buf = [];
     f.model.root.visible = false;
     this.fighters.push(f);
@@ -204,7 +204,7 @@ export class NetGame extends Game {
     if (this.role !== 'client') return super.hitscan(shooter, origin, dir, w, muzzle, showTracer, first);
     const hit = this.trace(origin, dir, w.range, shooter);
     const end = origin.clone().addScaledVector(dir, hit ? hit.t : w.range);
-    if (showTracer) this.fx.tracer(muzzle, end, w.scope ? 0xffffff : 0xfff3b0, w.scope ? 0.25 : 0.06);
+    if (showTracer) this.fx.tracer(muzzle, end, tracerColor(w), tracerLife(w));
     if (!hit) return;
     if (hit.fighter) { if (!hit.fighter.protectedNow) this.fx.burst(end, 0xc0262b, hit.head ? 10 : 5, 3, 0.4); }
     else {
@@ -233,7 +233,7 @@ export class NetGame extends Game {
     else if (m.t === 'ev') for (const e of m.l) this.applyEvent(e);
     else if (m.t === 'roster') {
       if (m.add) for (const e of m.add) this.clientAdd(e);
-      if (m.rm) for (const id of m.rm) { const f = this.byId(id); if (f && f !== this.player) { this.dropFighter(f); this.hud.notify(`${f.name} a quitté la partie`, 2); } }
+      if (m.rm) for (const id of m.rm) { const f = this.byId(id); if (f && f !== this.player) { this.removeFighter(f); if (!f.zombie) this.hud.notify(`${f.name} a quitté la partie`, 2); } }
     }
   }
 
@@ -269,6 +269,7 @@ export class NetGame extends Game {
       z.stage = a[6] ? 'shrink' : 'wait'; z.t = a[7]; z.phase = a[8];
     }
     if (s.pk) this.syncPickups(s.pk);
+    if (s.wv && this.waves) { this.waves.wave = s.wv[0]; this.waves.state = s.wv[1] ? 'wave' : 'break'; this.waves.t = s.wv[2]; this.waves.remaining = s.wv[3]; }
   }
 
   applyEvent(e) {
@@ -277,16 +278,19 @@ export class NetGame extends Game {
       case 's': {
         if (e.s === me.id) break; // déjà dessiné localement
         const f = this.byId(e.s);
-        if (e.w) { sound.shot(WEAPONS[e.w].sound, f ? f.pos : V(e.m)); this.fx.muzzle(V(e.m)); if (f) { f.model.kick = 1; f.lastShotT = this.time; } }
+        const W = WEAPONS[e.w] || WEAPONS.pistol;
+        if (e.f) { sound.shot(W.sound, f ? f.pos : V(e.m)); this.fx.muzzle(V(e.m)); if (f) { f.model.kick = 1; f.lastShotT = this.time; } }
         const end = V(e.x);
-        if (e.tr) this.fx.tracer(V(e.m), end, e.w === 'sniper' ? 0xffffff : 0xfff3b0, e.w === 'sniper' ? 0.25 : 0.06);
+        if (e.tr) this.fx.tracer(V(e.m), end, tracerColor(W), tracerLife(W));
+        if (e.b) for (const b of e.b) this.fx.burst(V(b), 0xc0262b, 6, 3, 0.4);
         if (e.h === 2) this.fx.burst(end, 0xc0262b, 5, 3, 0.4);
         else if (e.h === 1) { this.fx.burst(end, 0xd9c9a0, 4, 3, 0.35); const n = NORMALS[e.n ?? 3]; this.fx.decal(end, new THREE.Vector3(n[0], n[1], n[2])); }
         break;
       }
       case 'x': {
         const p = V(e.p);
-        this.fx.explosion(p, WEAPONS.rocket.projectile.radius); sound.explosion(p);
+        const W = WEAPONS[e.w] || WEAPONS.rocket;
+        this.fx.explosion(p, W.projectile.radius, e.w === 'plasma' ? 0x30ffe0 : null); sound.explosion(p);
         const d = me.pos.distanceTo(p);
         if (d < 30) this.ctrl.shake = Math.min(1, this.ctrl.shake + (1 - d / 30) * 0.9);
         break;
@@ -294,8 +298,9 @@ export class NetGame extends Game {
       case 'k': {
         const a = e.a >= 0 ? this.byId(e.a) : null, v = this.byId(e.v);
         if (!v) break;
-        this.hud.killfeed(a, v, e.w, e.h);
         v.killedBy = a;
+        if (e.q) { if (a === me) sound.kill(); break; }
+        this.hud.killfeed(a, v, e.w, e.h);
         if (a === me && v !== me) { sound.kill(); this.hud.notify(`Tu as éliminé ${v.name}`, 1.6); }
         if (v === me) this.hud.notify(a ? `Éliminé par ${a.name}` : e.w === 'zone' ? 'La zone t\'a eu' : 'Tu t\'es éliminé', 2.5);
         break;
@@ -308,8 +313,8 @@ export class NetGame extends Game {
         break;
       case 'n': this.hud.notify(e.m, 2.5); if (e.z) sound.zone(); break;
       case 'pk': {
-        if (WEAPONS[e.t]) { const had = !!me.weapons[e.t]; me.giveWeapon(e.t); if (!had) me.switchTo(e.t); sound.pickup(); }
-        else if (e.t === 'ammo') { me.addAmmo(0.5); sound.pickup(); }
+        if (WEAPONS[e.t]) { const had = !!me.weapons[e.t]; me.giveWeapon(e.t); if (!had) me.switchTo(e.t); sound.pickup(); this.hud.notify(e.m, 2.5); break; }
+        else if (e.t === 'ammo') { me.addAmmo(e.f || 0.5); sound.pickup(); }
         else sound.heal();
         this.hud.notify(e.m, 1.2);
         break;
@@ -322,7 +327,7 @@ export class NetGame extends Game {
         this.respawnAt = null; this.spawnCount++;
         break;
       }
-      case 'over': this.finish(e.w >= 0 ? this.byId(e.w) : null); break;
+      case 'over': this.winTeam = e.t || null; if (this.waves) this.waves.wave = e.wv; this.finish(e.w >= 0 ? this.byId(e.w) : null); break;
     }
   }
 
@@ -354,16 +359,16 @@ export class NetGame extends Game {
       f.vel.set(c.vx, 0, c.vz);
     }
     for (const f of this.fighters) {
-      if (f !== me && !f.alive && this.mode === 'br' && f.deathTime && this.time - f.deathTime > 5) f.model.root.visible = false;
+      if (f !== me && !f.alive && (this.mode === 'br') && f.deathTime && this.time - f.deathTime > 5) f.model.root.visible = false;
       f.update(dt);
     }
     // roquettes (extrapolées)
     const rs = this.rocketSnap ? this.rocketSnap.list : [];
-    while (this.rocketMeshes.length < rs.length) { const m = new THREE.Mesh(this.rocketGeo, this.rocketMat); this.scene.add(m); this.rocketMeshes.push(m); }
-    while (this.rocketMeshes.length > rs.length) this.scene.remove(this.rocketMeshes.pop());
+    while (this.rocketMeshes.length > 0 && this.rocketMeshes.length !== rs.length) this.scene.remove(this.rocketMeshes.pop());
+    if (this.rocketMeshes.length === 0) for (const r of rs) { const m = new THREE.Mesh(r[6] ? this.plasmaGeo : this.rocketGeo, r[6] ? this.plasmaMat : this.rocketMat); this.scene.add(m); this.rocketMeshes.push(m); }
     const age = this.rocketSnap ? Math.max(0, this.time - this.rocketSnap.tm) : 0;
     rs.forEach((r, i) => {
-      const m = this.rocketMeshes[i], sp = WEAPONS.rocket.projectile.speed * Math.min(age, 0.2);
+      const m = this.rocketMeshes[i], sp = WEAPONS[r[6] ? 'plasma' : 'rocket'].projectile.speed * Math.min(age, 0.2);
       m.position.set(r[0] + r[3] * sp, r[1] + r[4] * sp, r[2] + r[5] * sp);
       m.lookAt(_v.set(m.position.x + r[3], m.position.y + r[4], m.position.z + r[5]));
     });
@@ -373,8 +378,8 @@ export class NetGame extends Game {
       z.mesh.position.x = z.center.x; z.mesh.position.z = z.center.z; z.mesh.scale.set(r, 1, r);
     }
     let spec = null;
-    if (!me.alive && this.mode === 'br') {
-      if (!this.spectate || !this.spectate.alive) this.spectate = this.fighters.find(f => f.alive && f !== me) || null;
+    if (!me.alive && (this.mode === 'br' || this.mode === 'zombie')) {
+      if (!this.spectate || !this.spectate.alive) this.spectate = this.fighters.find(f => f.alive && f !== me && !f.zombie) || null;
       if (this.time - (me.deathTime || 0) > 3) spec = this.spectate;
     }
     this.ctrl.updateCamera(dt, spec);

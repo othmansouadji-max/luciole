@@ -8,13 +8,14 @@ import { sound } from './audio.js';
 const _v = new THREE.Vector3(), _m = new THREE.Vector3();
 
 export class Fighter {
-  constructor(game, { name, color, isBot }) {
+  constructor(game, { name, color, isBot, zombie = false, scale = 1, team = null }) {
+    this.zombie = zombie; this.scale = scale; this.team = team;
     this.game = game; this.name = name; this.color = color; this.isBot = isBot;
     this.pos = new THREE.Vector3(); this.vel = new THREE.Vector3();
     this.yaw = 0; this.pitch = 0;
-    this.height = PLAYER.height; this.crouching = false; this.grounded = false;
+    this.height = PLAYER.height * scale; this.crouching = false; this.grounded = false;
     this.kills = 0; this.deaths = 0; this.damageDealt = 0;
-    this.model = new CharacterModel(color, name);
+    this.model = new CharacterModel(color, name, { zombie, scale: scale !== 1 ? scale : 0 });
     game.scene.add(this.model.root);
     this.alive = false;
     this.reset();
@@ -24,7 +25,7 @@ export class Fighter {
     this.weapons = { pistol: { ammo: WEAPONS.pistol.mag, reserve: Infinity } };
     this.current = 'pistol';
     this.reloadT = 0; this.cooldown = 0; this.spreadExtra = 0; this.burst = 0; this.switchT = 0;
-    this.vel.set(0, 0, 0); this.crouching = false; this.height = PLAYER.height;
+    this.vel.set(0, 0, 0); this.crouching = false; this.height = PLAYER.height * this.scale;
     this.ads = false; this.lastShotT = -10; this.lastHurtT = -10; this.lastAttacker = null;
     this.model.setGun('pistol');
   }
@@ -227,9 +228,9 @@ export class Fighter {
   rayHit(o, d, maxT) {
     if (!this.alive) return null;
     const p = this.pos, h = this.height;
-    const hr = 0.2, hy = p.y + h - 0.2;
+    const sc = this.scale, hr = 0.2 * sc, hy = p.y + h - 0.2 * sc;
     const head = rayAabb(o, d, p.x - hr, hy - hr, p.z - hr, p.x + hr, hy + hr, p.z + hr, maxT);
-    const r = 0.34;
+    const r = 0.34 * sc;
     const body = rayAabb(o, d, p.x - r, p.y, p.z - r, p.x + r, hy - hr, p.z + r, maxT);
     if (head !== null && (body === null || head <= body)) return { t: head, head: true };
     if (body !== null) return { t: body, head: false };

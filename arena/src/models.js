@@ -48,6 +48,37 @@ export function makeGun(key) {
       add(box(0.06, 0.16, 0.08, dark), 0, -0.1, -0.15);
       add(box(0.05, 0.08, 0.1, dark), 0.1, 0.12, -0.3);
       break;
+    case 'minigun': {
+      const glow = lam(w.color, { emissive: w.color, emissiveIntensity: 0.6 });
+      add(box(0.16, 0.16, 0.4, dark), 0, 0, -0.1);
+      for (let i = 0; i < 6; i++) {
+        const a = i / 6 * Math.PI * 2;
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.6, 5), i % 2 ? glow : dark);
+        b.rotation.x = Math.PI / 2; add(b, Math.cos(a) * 0.06, Math.sin(a) * 0.06, -0.55);
+      }
+      add(box(0.06, 0.16, 0.08, dark), 0, -0.14, 0.02);
+      add(box(0.18, 0.03, 0.3, glow), 0, 0.1, -0.1);
+      break;
+    }
+    case 'plasma': {
+      const glow = lam(0x30ffe0, { emissive: 0x30ffe0, emissiveIntensity: 0.8 });
+      add(box(0.12, 0.14, 0.55, body), 0, 0, -0.2);
+      const c = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), glow); add(c, 0, 0.03, -0.15);
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.35, 8), dark); t.rotation.x = Math.PI / 2; add(t, 0, 0.02, -0.62);
+      add(box(0.13, 0.03, 0.4, glow), 0, 0.09, -0.25);
+      add(box(0.06, 0.16, 0.08, dark), 0, -0.14, -0.05);
+      break;
+    }
+    case 'railgun': {
+      const glow = lam(0x6fb6ff, { emissive: 0x4d7cff, emissiveIntensity: 0.9 });
+      add(box(0.09, 0.12, 0.5, dark), 0, 0, -0.1);
+      add(box(0.025, 0.03, 0.75, glow), 0.05, 0.05, -0.65);
+      add(box(0.025, 0.03, 0.75, glow), -0.05, 0.05, -0.65);
+      add(box(0.025, 0.03, 0.75, body), 0.05, -0.04, -0.65);
+      add(box(0.025, 0.03, 0.75, body), -0.05, -0.04, -0.65);
+      add(box(0.07, 0.14, 0.24, body), 0, -0.03, 0.22);
+      break;
+    }
   }
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, key === 'rocket' ? 0.05 : 0.01, -L - 0.05);
@@ -57,12 +88,13 @@ export function makeGun(key) {
 }
 
 export class CharacterModel {
-  constructor(color, name) {
+  constructor(color, name, opts = {}) {
     this.root = new THREE.Group();
     this.mats = [];
+    this.zombie = !!opts.zombie;
     const m = (c) => { const x = lam(c, { transparent: true, opacity: 1 }); this.mats.push(x); return x; };
     const col = new THREE.Color(color);
-    const shirt = m(color), pants = m(col.clone().multiplyScalar(0.45).getHex()), skin = m(0xe8c39e), dark = m(0x1d1f24);
+    const shirt = m(color), pants = m(col.clone().multiplyScalar(0.45).getHex()), skin = m(this.zombie ? 0x7fae5a : 0xe8c39e), dark = m(0x1d1f24);
 
     this.hips = new THREE.Group(); this.hips.position.y = 0.85; this.root.add(this.hips);
     this.legL = new THREE.Group(); this.legL.position.set(-0.14, 0, 0); this.hips.add(this.legL);
@@ -76,14 +108,27 @@ export class CharacterModel {
     const belt = box(0.54, 0.08, 0.32, dark); belt.position.y = 0.04; this.torso.add(belt);
     this.head = new THREE.Group(); this.head.position.y = 0.72; this.torso.add(this.head);
     const hd = box(0.34, 0.34, 0.34, skin); hd.position.y = 0.12; this.head.add(hd);
-    const visor = box(0.3, 0.08, 0.05, dark); visor.position.set(0, 0.16, -0.17); this.head.add(visor);
-    const hat = box(0.38, 0.1, 0.4, shirt); hat.position.set(0, 0.32, 0.01); this.head.add(hat);
+    if (this.zombie) {
+      const eyeM = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
+      for (const x of [-0.08, 0.08]) { const e = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.03), eyeM); e.position.set(x, 0.17, -0.175); this.head.add(e); }
+      const jaw = box(0.2, 0.05, 0.04, dark); jaw.position.set(0, 0.04, -0.17); this.head.add(jaw);
+    } else {
+      const visor = box(0.3, 0.08, 0.05, dark); visor.position.set(0, 0.16, -0.17); this.head.add(visor);
+      const hat = box(0.38, 0.1, 0.4, shirt); hat.position.set(0, 0.32, 0.01); this.head.add(hat);
+    }
 
     // bras + arme (pivot épaule, s'incline avec la visée)
     this.arms = new THREE.Group(); this.arms.position.set(0, 0.55, 0); this.torso.add(this.arms);
-    const aR = box(0.14, 0.14, 0.5, shirt); aR.position.set(0.2, -0.05, -0.2); this.arms.add(aR);
-    const aL = box(0.14, 0.14, 0.5, shirt); aL.position.set(-0.12, -0.05, -0.3); aL.rotation.y = -0.4; this.arms.add(aL);
-    const hR = box(0.12, 0.12, 0.12, skin); hR.position.set(0.16, -0.08, -0.48); this.arms.add(hR);
+    if (this.zombie) {
+      for (const x of [-0.2, 0.2]) {
+        const a = box(0.13, 0.13, 0.55, shirt); a.position.set(x, -0.02, -0.28); this.arms.add(a);
+        const h = box(0.12, 0.12, 0.14, skin); h.position.set(x, -0.02, -0.6); this.arms.add(h);
+      }
+    } else {
+      const aR = box(0.14, 0.14, 0.5, shirt); aR.position.set(0.2, -0.05, -0.2); this.arms.add(aR);
+      const aL = box(0.14, 0.14, 0.5, shirt); aL.position.set(-0.12, -0.05, -0.3); aL.rotation.y = -0.4; this.arms.add(aL);
+      const hR = box(0.12, 0.12, 0.12, skin); hR.position.set(0.16, -0.08, -0.48); this.arms.add(hR);
+    }
     this.gunHolder = new THREE.Group(); this.gunHolder.position.set(0.12, 0.0, -0.45); this.arms.add(this.gunHolder);
     this.gun = null; this.gunKey = null;
 
@@ -92,9 +137,10 @@ export class CharacterModel {
     this.nameTag = makeNameTag(name, color);
     this.nameTag.position.y = 2.25;
     this.root.add(this.nameTag);
+    if (opts.scale) this.root.scale.setScalar(opts.scale);
   }
   setGun(key) {
-    if (this.gunKey === key) return;
+    if (this.zombie || this.gunKey === key) return;
     if (this.gun) this.gunHolder.remove(this.gun);
     this.gun = makeGun(key); this.gunKey = key;
     this.gunHolder.add(this.gun);
@@ -122,7 +168,8 @@ export class CharacterModel {
     this.hips.position.y = 0.85 - crouch * 0.42 + (f.grounded ? Math.abs(Math.cos(this.walkT)) * 0.04 * Math.min(1, speed / 5) : 0);
     this.torso.rotation.x = crouch * 0.25;
     this.kick = Math.max(0, this.kick - dt * 8);
-    this.arms.rotation.x = f.pitch - crouch * 0.25 + this.kick * 0.25;
+    this.arms.rotation.x = this.zombie ? 0.1 + Math.sin(this.walkT * 0.5) * 0.08 + this.kick * 0.9 : f.pitch - crouch * 0.25 + this.kick * 0.25;
+    if (this.zombie) this.torso.rotation.x = 0.18 + this.kick * 0.2;
     this.head.rotation.x = f.pitch * 0.5;
     if (f.reloadT > 0) this.arms.rotation.x -= 0.5 * Math.sin(Math.min(1, f.reloadT / 0.3) * Math.PI / 2);
   }
