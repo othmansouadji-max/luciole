@@ -4,6 +4,16 @@ Jeu de tir à la troisième personne, low-poly, dans le navigateur. Pas de const
 
 **Jouer hors ligne** : ouvrir `dist/index.html` (fichier unique autonome) par double-clic.
 
+## Jouer en ligne avec des amis
+
+1. Un joueur clique **Créer un salon** : un code de 5 caractères s'affiche.
+2. Les amis ouvrent le même site, tapent le code puis **Rejoindre**.
+3. L'hôte choisit le mode et les bots, puis **Lancer la partie**. On peut aussi rejoindre une partie en cours.
+
+Fonctionnement : connexion directe entre navigateurs (WebRTC, bibliothèque PeerJS). L'ordinateur de l'hôte fait tourner la partie (bots, dégâts, zone) ; si l'hôte quitte, le salon se ferme. La mise en relation passe par le serveur public gratuit de PeerJS (`0.peerjs.com`). Certains réseaux stricts (entreprise, certaines box 4G) peuvent bloquer la connexion directe. Pour utiliser son propre serveur PeerJS : ajouter `?peer=hote:port` à l'adresse.
+
+Le mode en ligne ne marche pas dans l'aperçu claude.ai (WebRTC bloqué) : utiliser le site GitHub Pages.
+
 ## Développement
 
 ```bash
@@ -35,4 +45,5 @@ Ctrl+W ferme l'onglet dans certains navigateurs : `C` est donc aussi lié à « 
 - `bot.js` — IA : perception (champ de vision, ouïe), patrouille, ramassage, poursuite, strafe, couverture, fuite pour se soigner, zone.
 - `fighter.js` — joueur et bots : santé, bouclier, inventaire, tir, dispersion.
 - `game.js` — modes (mêlée générale, dernier survivant), roquettes/explosions, bonus, réapparitions.
+- `net.js` — salons et connexions WebRTC. `netgame.js` — synchronisation hôte / invités.
 - `player.js` — contrôles et caméra par-dessus l'épaule. `hud.js` — interface. `audio.js` — sons Web Audio.

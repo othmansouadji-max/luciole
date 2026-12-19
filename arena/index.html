@@ -82,6 +82,11 @@
   .bind button { min-width: 90px; padding: 4px 8px; background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 5px; cursor: pointer; }
   .bind button.wait { background: #ffd34d; color: #111; }
   .help { font-size: 13px; opacity: .7; line-height: 1.6; margin-top: 10px; }
+  .txt { padding: 9px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.3); color: #fff; font-size: 16px; width: 180px; }
+  .txt.code { width: 110px; text-transform: uppercase; letter-spacing: .15em; font-weight: 700; }
+  .bigcode { font-size: 34px; letter-spacing: .2em; color: #ffd34d; user-select: text; }
+  .err { color: #ff7b7b; min-height: 20px; margin-top: 6px; font-size: 14px; }
+  #lobbyplayers div { padding: 6px 10px; background: rgba(255,255,255,.06); border-radius: 6px; margin-bottom: 4px; }
   #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b0f16; z-index: 20; font-size: 20px; }
 </style>
 </head>
@@ -127,13 +132,37 @@
     <div class="row"><label>Nombre de bots : <b id="botsv"></b></label><input type="range" id="bots" min="1" max="15" step="1"></div>
     <div class="row dmonly"><label>Éliminations pour gagner : <b id="killv"></b></label><input type="range" id="kill" min="5" max="50" step="5"></div>
     <div class="row dmonly"><label>Durée (minutes) : <b id="durv"></b></label><input type="range" id="dur" min="2" max="15" step="1"></div>
-    <button class="main" id="play">JOUER</button><button class="sec" id="opensettings">Réglages</button>
+    <button class="main" id="play">JOUER SEUL</button><button class="sec" id="opensettings">Réglages</button>
+    <h2>En ligne avec des amis</h2>
+    <div class="row"><label for="pname">Ton pseudo</label><input id="pname" class="txt" maxlength="14" autocomplete="nickname"></div>
+    <div class="row"><button class="opt" id="mkroom">Créer un salon</button><span style="opacity:.6">ou</span>
+      <input id="joincode" class="txt code" maxlength="5" placeholder="CODE" autocomplete="off"><button class="opt" id="joinroom">Rejoindre</button></div>
+    <div id="neterr" class="err"></div>
     <div class="help">
       Déplacements <span class="key" data-k="forward"></span><span class="key" data-k="left"></span><span class="key" data-k="back"></span><span class="key" data-k="right"></span> ·
       Viser clic droit · Tirer clic gauche · Sprint <span class="key" data-k="sprint"></span> · Accroupi <span class="key" data-k="crouch"></span> ·
       Saut <span class="key" data-k="jump"></span> · Recharger <span class="key" data-k="reload"></span> · Ramasser <span class="key" data-k="use"></span> ·
       Armes 1-6 ou molette · Scores <span class="key" data-k="scoreboard"></span> · Pause Échap
     </div>
+  </div>
+</div>
+
+<div id="lobby" class="screen hidden">
+  <div class="panel">
+    <h1 style="font-size:32px">Salon</h1>
+    <div class="row"><span>Code à donner à tes amis :</span><b id="roomcode" class="bigcode"></b><button class="opt" id="copycode">Copier</button></div>
+    <div id="hostopts">
+      <h2>Mode de jeu</h2>
+      <div class="row" data-opt="mode"><button class="opt" data-v="dm">Mêlée générale</button><button class="opt" data-v="br">Dernier survivant</button></div>
+      <h2>Bots</h2>
+      <div class="row" data-opt="difficulty"><button class="opt" data-v="easy">Facile</button><button class="opt" data-v="normal">Normal</button><button class="opt" data-v="hard">Difficile</button></div>
+      <div class="row"><label>Nombre de bots : <b id="lbotsv"></b></label><input type="range" id="lbots" min="0" max="15" step="1"></div>
+    </div>
+    <div id="lobbysummary" class="sub"></div>
+    <h2>Joueurs</h2>
+    <div id="lobbyplayers"></div>
+    <button class="main" id="lobbystart">LANCER LA PARTIE</button><button class="sec" id="lobbyleave">Quitter le salon</button>
+    <div class="help" id="lobbyhelp"></div>
   </div>
 </div>
 
@@ -157,8 +186,8 @@
 
 <div id="pause" class="screen hidden">
   <div class="panel" style="text-align:center; width:420px">
-    <h1 style="font-size:34px">PAUSE</h1>
-    <div class="sub">Clique sur Reprendre pour revenir en jeu.</div>
+    <h1 style="font-size:34px" id="pausetitle">PAUSE</h1>
+    <div class="sub" id="pausesub">Clique sur Reprendre pour revenir en jeu.</div>
     <button class="main" id="resume">REPRENDRE</button><br>
     <button class="sec" id="pausesettings">Réglages</button><button class="sec" id="quit">Quitter la partie</button>
   </div>
@@ -169,6 +198,7 @@
     <h1 id="endtitle" style="font-size:38px"></h1>
     <div class="sub" id="endsub"></div>
     <div id="endtable"></div>
+    <div class="sub" id="endwait"></div>
     <button class="main" id="again">REJOUER</button><button class="sec" id="tomenu">Menu</button>
   </div>
 </div>
