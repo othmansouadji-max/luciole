@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Luciole</title>
+<meta name="claude:search" content="Jeu d arcade de navigateur : on guide une luciole dans la nuit à la souris ou au doigt. Elle ramasse des orbes dorées pour garder son halo de lumière et fuit des ombres aux yeux blancs. Une orbe bleue déclenche un flash qui repousse les ombres. Style survie et esquive, à la manière d un jeu de collecte en arène.">
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #02030a; color: #f6eccf;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: none; }
+
+  /* Barre de score */
+  #hud {
+    position: fixed; top: 12px; left: 0; right: 0;
+    display: flex; justify-content: space-between; padding: 0 18px;
+    pointer-events: none; font-size: 18px; letter-spacing: .05em;
+    text-shadow: 0 0 8px rgba(255, 210, 120, .6);
+    transition: opacity .4s;
+  }
+
+  /* Écrans titre / fin de partie */
+  .screen {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 14px;
+    background: radial-gradient(circle at 50% 45%, rgba(20, 24, 60, .25), rgba(0, 0, 6, .7));
+    transition: opacity .5s; touch-action: none;
+  }
+  .hidden { opacity: 0; pointer-events: none; }
+  h1 {
+    font-size: clamp(48px, 13vw, 104px); margin: 0; font-weight: 300; letter-spacing: .15em;
+    color: #ffe9a8; text-shadow: 0 0 20px #ffc94d, 0 0 60px rgba(255, 180, 60, .6);
+  }
+  h2 { margin: 0; font-weight: 300; font-size: clamp(30px, 8vw, 52px); letter-spacing: .1em; color: #ffe9a8; }
+  p { margin: 0; max-width: 30em; padding: 0 24px; line-height: 1.5; opacity: .85; }
+  .score-big { font-size: 46px; color: #ffd76a; text-shadow: 0 0 18px rgba(255, 200, 80, .7); }
+  .new-record { color: #8fd0ff; text-shadow: 0 0 12px rgba(120, 190, 255, .8); }
+  button {
+    margin-top: 12px; font: inherit; font-size: 20px; padding: 12px 38px; border-radius: 40px;
+    border: 1px solid rgba(255, 220, 140, .6); background: rgba(255, 200, 90, .12);
+    color: #ffe9a8; cursor: pointer; box-shadow: 0 0 22px rgba(255, 200, 90, .25);
+  }
+  button:hover, button:focus-visible { background: rgba(255, 200, 90, .26); outline: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud" class="hidden">
+  <span>Lumière&nbsp;: <b id="score">0</b></span>
+  <span>Record&nbsp;: <b id="best">0</b></span>
+</div>
+
+<div id="title" class="screen">
+  <h1>Luciole</h1>
+  <p>Guide la luciole avec la souris ou le doigt.<br>
+     Ramasse les orbes <span style="color:#ffd76a">dorées</span> pour garder ton halo allumé,
+     fuis les ombres. Une orbe <span style="color:#8fd0ff">bleue</span> les repousse toutes.</p>
+  <p id="title-best"></p>
+  <button id="play-btn">Jouer</button>
+</div>
+
+<div id="over" class="screen hidden">
+  <h2>La nuit t'a avalée</h2>
+  <div class="score-big" id="final-score">0</div>
+  <p id="final-best"></p>
+  <button id="replay-btn">Rejouer</button>
+</div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   RÉGLAGES — modifier ici pour ajuster la difficulté
+   ===================================================================== */
+const CONFIG = {
+  // Luciole
+  FIREFLY_LERP: 7,              // vitesse de suivi (plus grand = plus réactif)
+  FIREFLY_RADIUS: 6,            // rayon de collision
+
+  // Halo de lumière
+  HALO_START: 150,              // rayon initial (px)
+  HALO_MIN: 14,                 // en dessous : game over
+  HALO_MAX: 330,                // rayon maximal
+  HALO_SHRINK: 7,               // rétrécissement par seconde
+  HALO_SHRINK_PER_LEVEL: 1.2,   // rétrécissement supplémentaire par niveau
+  HALO_GAIN: 20,                // gain par orbe
+
+  // Orbes
+  ORB_COUNT: 6,                 // orbes présentes simultanément
+  ORB_RADIUS: 7,
+  ORB_PICKUP_BONUS: 10,         // tolérance de ramassage (px)
+  BLUE_ORB_CHANCE: 0.07,        // probabilité qu'une nouvelle orbe soit bleue
+  BLUE_ORB_MIN_SCORE: 3,        // pas d'orbe bleue avant ce score
+
+  // Ombres
+  SHADOW_START: 2,              // nombre d'ombres au départ
+  SHADOW_PER_LEVEL: 1,          // ombres en plus par niveau
+  SHADOW_MAX: 14,
+  SHADOW_SPEED: 45,             // vitesse de base (px/s)
+  SHADOW_SPEED_PER_LEVEL: 0.15, // +15 % de vitesse par niveau
+  SHADOW_RADIUS_MIN: 16,
+  SHADOW_RADIUS_MAX: 28,
+  SHADOW_SPAWN_DIST: 320,       // distance minimale d'apparition
+  SHADOW_SPAWN_INTERVAL: 1.2,   // délai entre deux apparitions (s)
+  SHADOW_FLEE_HALO: 240,        // si le halo dépasse ce rayon, les ombres fuient
+  SHADOW_FLEE_TIME: 1.2,        // durée de la fuite (s)
+  SHADOW_FLEE_SPEED: 1.8,       // multiplicateur de vitesse en fuite
+
+  // Flash (orbe bleue)
+  FLASH_FLEE_TIME: 2.5,
+  FLASH_PUSH: 520,              // impulsion de répulsion
+
+  // Progression
+  POINTS_PER_LEVEL: 10,
+
+  // Effets
+  TRAIL_LENGTH: 22,
+  SHAKE_TIME: 0.6,
+  SHAKE_STRENGTH: 14,
+  GAMEOVER_DELAY: 1.0,          // délai avant l'écran de fin (s)
+};
+
+/* =====================================================================
+   ÉTAT
+   ===================================================================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const ui = {
+  hud: document.getElementById('hud'),
+  score: document.getElementById('score'),
+  best: document.getElementById('best'),
+  title: document.getElementById('title'),
+  titleBest: document.getElementById('title-best'),
+  over: document.getElementById('over'),
+  finalScore: document.getElementById('final-score'),
+  finalBest: document.getElementById('final-best'),
+};
+
+let W = 0, H = 0, DPR = 1;      // taille en pixels CSS et densité
+let bgGradient = null;           // dégradé du fond (recréé au redimensionnement)
+
+const state = {
+  mode: 'title',                 // 'title' | 'play' | 'dying' | 'over'
+  score: 0,
+  best: loadBest(),
+  level: 0,
+  halo: CONFIG.HALO_START,
+  time: 0,
+  shake: 0,                      // temps de vibration restant
+  flash: 0,                      // intensité du flash bleu (1 → 0)
+  flashX: 0, flashY: 0,
+  overTimer: 0,
+  spawnTimer: 0,
+  levelText: 0,                  // durée d'affichage du message "Niveau X"
+};
+
+const firefly = { x: 0, y: 0, tx: 0, ty: 0 };
+let orbs = [];
+let shadows = [];
+let particles = [];
+let trail = [];
+
+/* Meilleur score (localStorage peut être indisponible : on protège) */
+function loadBest() {
+  try { return parseInt(localStorage.getItem('luciole_best'), 10) || 0; } catch (e) { return 0; }
+}
+function saveBest(v) {
+  try { localStorage.setItem('luciole_best', String(v)); } catch (e) { /* ignoré */ }
+}
+
+/* Outils */
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+
+/* =====================================================================
+   SONS — Web Audio API, tout est synthétisé
+   ===================================================================== */
+const audio = {
+  ctx: null,
+  master: null,
+
+  // Les navigateurs exigent un geste utilisateur avant de jouer du son
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.7;
+      this.master.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  },
+
+  // Note simple avec enveloppe et glissement de fréquence optionnel
+  tone(freq, dur, type = 'sine', vol = 0.2, slideTo = null, delay = 0) {
+    const c = this.ctx; if (!c) return;
+    const t = c.currentTime + delay;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(this.master);
+    o.start(t); o.stop(t + dur + 0.05);
+  },
+
+  // Bruit blanc filtré (souffle, explosion)
+  noise(dur, vol, freqFrom, freqTo) {
+    const c = this.ctx; if (!c) return;
+    const t = c.currentTime;
+    const buf = c.createBuffer(1, Math.floor(c.sampleRate * dur), c.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource(); src.buffer = buf;
+    const f = c.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(freqFrom, t);
+    f.frequency.exponentialRampToValueAtTime(freqTo, t + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(this.master);
+    src.start(t);
+  },
+
+  pickup(n) {
+    // la hauteur monte avec le score (gamme pentatonique)
+    const steps = [0, 2, 4, 7, 9, 12, 14, 16];
+    const f = 523 * Math.pow(2, steps[n % steps.length] / 12);
+    this.tone(f, 0.18, 'sine', 0.18);
+    this.tone(f * 2, 0.22, 'triangle', 0.05, null, 0.04);
+  },
+  flash() {
+    this.noise(0.7, 0.35, 6000, 200);
+    this.tone(180, 0.8, 'sine', 0.25, 1400);
+    this.tone(900, 0.5, 'triangle', 0.08, 2400, 0.05);
+  },
+  gameOver() {
+    this.tone(330, 1.0, 'sawtooth', 0.1, 55);
+    this.tone(110, 1.3, 'sine', 0.3, 35);
+    this.noise(0.6, 0.18, 1200, 80);
+  },
+  levelUp() {
+    this.tone(392, 0.25, 'triangle', 0.1);
+    this.tone(587, 0.35, 'triangle', 0.1, null, 0.12);
+  },
+};
+
+/* =====================================================================
+   ENTRÉES — souris et tactile via Pointer Events
+   ===================================================================== */
+function setTarget(e) {
+  firefly.tx = e.clientX;
+  firefly.ty = e.clientY;
+}
+window.addEventListener('pointermove', setTarget, { passive: true });
+window.addEventListener('pointerdown', e => { setTarget(e); audio.unlock(); }, { passive: true });
+// Empêche le défilement / zoom sur mobile
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+document.getElementById('play-btn').addEventListener('click', startGame);
+document.getElementById('replay-btn').addEventListener('click', startGame);
+window.addEventListener('keydown', e => {
+  if ((e.code === 'Space' || e.code === 'Enter') && (state.mode === 'title' || state.mode === 'over')) {
+    e.preventDefault();
+    startGame();
+  }
+});
+
+/* Redimensionnement : canvas net sur écrans haute densité */
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.floor(W * DPR);
+  canvas.height = Math.floor(H * DPR);
+  bgGradient = ctx.createLinearGradient(0, 0, 0, H);
+  bgGradient.addColorStop(0, '#0d1640');
+  bgGradient.addColorStop(0.6, '#070b26');
+  bgGradient.addColorStop(1, '#02030c');
+  // garde les orbes dans l'écran
+  for (const o of orbs) { o.x = clamp(o.x, 30, W - 30); o.y = clamp(o.y, 60, H - 30); }
+}
+window.addEventListener('resize', resize);
+
+/* =====================================================================
+   MISE À JOUR — logique du jeu
+   ===================================================================== */
+function startGame() {
+  audio.unlock();
+  state.mode = 'play';
+  state.score = 0;
+  state.level = 0;
+  state.halo = CONFIG.HALO_START;
+  state.shake = 0;
+  state.flash = 0;
+  state.spawnTimer = 0;
+  state.levelText = 0;
+  firefly.x = firefly.tx = W / 2;
+  firefly.y = firefly.ty = H / 2;
+  orbs = []; shadows = []; particles = []; trail = [];
+  for (let i = 0; i < CONFIG.ORB_COUNT; i++) spawnOrb();
+  ui.title.classList.add('hidden');
+  ui.over.classList.add('hidden');
+  ui.hud.classList.remove('hidden');
+  updateHud();
+}
+
+function gameOver() {
+  state.mode = 'dying';
+  state.overTimer = CONFIG.GAMEOVER_DELAY;
+  state.shake = CONFIG.SHAKE_TIME;
+  audio.gameOver();
+  burst(firefly.x, firefly.y, 40, ['#ffd76a', '#ff9f43', '#ffffff'], 220);
+  const isRecord = state.score > state.best;
+  if (isRecord) { state.best = state.score; saveBest(state.best); }
+  ui.finalScore.textContent = state.score;
+  ui.finalBest.innerHTML = isRecord && state.score > 0
+    ? '<span class="new-record">Nouveau record !</span>'
+    : 'Record : ' + state.best;
+}
+
+function showOverScreen() {
+  state.mode = 'over';
+  ui.hud.classList.add('hidden');
+  ui.over.classList.remove('hidden');
+  document.getElementById('replay-btn').focus({ preventScroll: true });
+}
+
+function updateHud() {
+  ui.score.textContent = state.score;
+  ui.best.textContent = Math.max(state.best, state.score);
+}
+
+/* Facteur d'échelle : moins d'ombres sur petit écran */
+function areaFactor() {
+  return clamp((W * H) / (1280 * 800), 0.6, 1);
+}
+
+function spawnOrb() {
+  let x, y, tries = 0;
+  do {
+    x = rand(30, W - 30);
+    y = rand(60, H - 30);
+    tries++;
+  } while (tries < 30 && dist(x, y, firefly.x, firefly.y) < 120);
+  const blue = state.score >= CONFIG.BLUE_ORB_MIN_SCORE && Math.random() < CONFIG.BLUE_ORB_CHANCE;
+  orbs.push({ x, y, blue, phase: Math.random() * Math.PI * 2 });
+}
+
+function spawnShadow() {
+  // apparaît sur un bord de l'écran, loin de la luciole
+  let x, y, tries = 0;
+  const m = 40;
+  do {
+    const side = Math.floor(Math.random() * 4);
+    if (side === 0) { x = -m; y = rand(0, H); }
+    else if (side === 1) { x = W + m; y = rand(0, H); }
+    else if (side === 2) { x = rand(0, W); y = -m; }
+    else { x = rand(0, W); y = H + m; }
+    tries++;
+  } while (tries < 30 && dist(x, y, firefly.x, firefly.y) < CONFIG.SHADOW_SPAWN_DIST);
+  shadows.push({
+    x, y, vx: 0, vy: 0,
+    r: rand(CONFIG.SHADOW_RADIUS_MIN, CONFIG.SHADOW_RADIUS_MAX),
+    phase: Math.random() * Math.PI * 2,
+    flee: 0,
+    blink: rand(2, 5),           // temps avant le prochain clignement
+  });
+}
+
+/* Projection de particules */
+function burst(x, y, n, colors, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = rand(0.2, 1) * speed;
+    const life = rand(0.4, 0.9);
+    particles.push({
+      x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      life, max: life, size: rand(1.5, 3.5),
+      color: colors[Math.floor(Math.random() * colors.length)],
+    });
+  }
+}
+
+function collectOrb(o) {
+  state.score++;
+  state.halo = Math.min(CONFIG.HALO_MAX, state.halo + CONFIG.HALO_GAIN);
+
+  if (o.blue) {
+    // FLASH : repousse toutes les ombres
+    state.flash = 1;
+    state.flashX = o.x; state.flashY = o.y;
+    for (const s of shadows) {
+      const d = dist(s.x, s.y, o.x, o.y) || 1;
+      s.vx = (s.x - o.x) / d * CONFIG.FLASH_PUSH;
+      s.vy = (s.y - o.y) / d * CONFIG.FLASH_PUSH;
+      s.flee = CONFIG.FLASH_FLEE_TIME;
+    }
+    burst(o.x, o.y, 50, ['#8fd0ff', '#d6efff', '#ffffff'], 320);
+    audio.flash();
+  } else {
+    burst(o.x, o.y, 18, ['#ffd76a', '#ffb347', '#fff3c4'], 140);
+    audio.pickup(state.score);
+    // halo puissant : les ombres prennent peur
+    if (state.halo > CONFIG.SHADOW_FLEE_HALO) {
+      for (const s of shadows) s.flee = Math.max(s.flee, CONFIG.SHADOW_FLEE_TIME);
+    }
+  }
+
+  // passage de niveau
+  const lvl = Math.floor(state.score / CONFIG.POINTS_PER_LEVEL);
+  if (lvl > state.level) {
+    state.level = lvl;
+    state.levelText = 2;
+    audio.levelUp();
+  }
+  updateHud();
+}
+
+function update(dt) {
+  state.time += dt;
+  state.shake = Math.max(0, state.shake - dt);
+  state.flash = Math.max(0, state.flash - dt * 1.4);
+  state.levelText = Math.max(0, state.levelText - dt);
+
+  // Écran titre : la luciole se promène seule
+  if (state.mode === 'title') {
+    firefly.tx = W / 2 + Math.cos(state.time * 0.7) * W * 0.25;
+    firefly.ty = H / 2 + Math.sin(state.time * 1.1) * H * 0.18;
+  }
+
+  // Déplacement fluide de la luciole (lerp indépendant du framerate)
+  if (state.mode === 'play' || state.mode === 'title') {
+    const k = 1 - Math.exp(-CONFIG.FIREFLY_LERP * dt);
+    firefly.x += (firefly.tx - firefly.x) * k;
+    firefly.y += (firefly.ty - firefly.y) * k;
+    firefly.x = clamp(firefly.x, 0, W);
+    firefly.y = clamp(firefly.y, 0, H);
+    trail.push({ x: firefly.x, y: firefly.y });
+    if (trail.length > CONFIG.TRAIL_LENGTH) trail.shift();
+  } else if (trail.length) {
+    trail.shift();
+  }
+
+  if (state.mode === 'play') updatePlay(dt);
+
+  // Mort : le halo s'effondre puis l'écran de fin apparaît
+  if (state.mode === 'dying') {
+    state.halo *= Math.exp(-4 * dt);
+    state.overTimer -= dt;
+    if (state.overTimer <= 0) showOverScreen();
+  }
+
+  // Particules
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= Math.exp(-3 * dt); p.vy *= Math.exp(-3 * dt);
+  }
+}
+
+function updatePlay(dt) {
+  // Le halo rétrécit avec le temps
+  state.halo -= (CONFIG.HALO_SHRINK + state.level * CONFIG.HALO_SHRINK_PER_LEVEL) * dt;
+  if (state.halo <= CONFIG.HALO_MIN) { state.halo = CONFIG.HALO_MIN; gameOver(); return; }
+
+  // Orbes : ramassage
+  const pickR = CONFIG.ORB_RADIUS + CONFIG.FIREFLY_RADIUS + CONFIG.ORB_PICKUP_BONUS;
+  for (let i = orbs.length - 1; i >= 0; i--) {
+    const o = orbs[i];
+    if (dist(o.x, o.y, firefly.x, firefly.y) < pickR) {
+      orbs.splice(i, 1);
+      collectOrb(o);
+      spawnOrb();
+    }
+  }
+
+  // Apparition progressive des ombres
+  const wanted = Math.max(1, Math.round(
+    Math.min(CONFIG.SHADOW_MAX, CONFIG.SHADOW_START + state.level * CONFIG.SHADOW_PER_LEVEL) * areaFactor()
+  ));
+  state.spawnTimer -= dt;
+  if (shadows.length < wanted && state.spawnTimer <= 0) {
+    spawnShadow();
+    state.spawnTimer = CONFIG.SHADOW_SPAWN_INTERVAL;
+  }
+
+  // Ombres : dérive vers la luciole (ou fuite)
+  const speed = CONFIG.SHADOW_SPEED * (1 + CONFIG.SHADOW_SPEED_PER_LEVEL * state.level);
+  const steer = Math.min(1, dt * 2);
+  for (const s of shadows) {
+    const dx = firefly.x - s.x, dy = firefly.y - s.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const fleeing = s.flee > 0;
+    const dir = fleeing ? -1 : 1;
+    const sp = speed * (fleeing ? CONFIG.SHADOW_FLEE_SPEED : 1);
+    // petite ondulation perpendiculaire pour un mouvement organique
+    const wob = Math.sin(state.time * 1.8 + s.phase) * 0.45;
+    const nx = dx / d, ny = dy / d;
+    const wantVx = (nx * dir - ny * wob) * sp;
+    const wantVy = (ny * dir + nx * wob) * sp;
+    s.vx += (wantVx - s.vx) * steer;
+    s.vy += (wantVy - s.vy) * steer;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.x = clamp(s.x, -120, W + 120);
+    s.y = clamp(s.y, -120, H + 120);
+    s.flee = Math.max(0, s.flee - dt);
+
+    s.blink -= dt;
+    if (s.blink < -0.15) s.blink = rand(2, 5);
+
+    // Contact = game over
+    if (d < s.r * 0.75 + CONFIG.FIREFLY_RADIUS) { gameOver(); return; }
+  }
+}
+
+/* =====================================================================
+   RENDU
+   ===================================================================== */
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  // Vibration d'écran
+  let ox = 0, oy = 0;
+  if (state.shake > 0) {
+    const k = state.shake / CONFIG.SHAKE_TIME;
+    ox = rand(-1, 1) * CONFIG.SHAKE_STRENGTH * k;
+    oy = rand(-1, 1) * CONFIG.SHAKE_STRENGTH * k;
+  }
+  ctx.translate(ox, oy);
+
+  // 1. Fond dégradé bleu nuit
+  ctx.fillStyle = bgGradient;
+  ctx.fillRect(-50, -50, W + 100, H + 100);
+
+  // 2. Monde (visible seulement dans le halo)
+  drawOrbs();
+  drawShadowBodies();
+
+  // 3. Obscurité : tout est noir sauf autour de la luciole
+  drawDarkness();
+
+  // 4. Éléments lumineux, dessinés par-dessus l'obscurité
+  drawOrbGlints();
+  drawShadowEyes();
+  drawTrail();
+  drawParticles();
+  if (state.mode === 'play' || state.mode === 'title') drawFirefly();
+  drawFlash();
+  drawLevelText();
+}
+
+function haloRadius() {
+  // léger scintillement du halo
+  return Math.max(1, state.halo * (1 + 0.025 * Math.sin(state.time * 9) + 0.015 * Math.sin(state.time * 23)));
+}
+
+function drawDarkness() {
+  const R = haloRadius();
+  const fx = firefly.x, fy = firefly.y;
+  const g = ctx.createRadialGradient(fx, fy, R * 0.12, fx, fy, R);
+  g.addColorStop(0, 'rgba(1,2,10,0)');
+  g.addColorStop(0.55, 'rgba(1,2,10,0.3)');
+  g.addColorStop(1, 'rgba(1,2,10,0.985)');
+  ctx.fillStyle = g;
+  ctx.fillRect(-50, -50, W + 100, H + 100);
+
+  // Teinte chaude de la lumière
+  ctx.globalCompositeOperation = 'lighter';
+  const w = ctx.createRadialGradient(fx, fy, 0, fx, fy, R);
+  w.addColorStop(0, 'rgba(255,200,90,0.16)');
+  w.addColorStop(1, 'rgba(255,200,90,0)');
+  ctx.fillStyle = w;
+  ctx.beginPath(); ctx.arc(fx, fy, R, 0, Math.PI * 2); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function orbColor(o) {
+  return o.blue ? [143, 208, 255] : [255, 215, 106];
+}
+
+function drawOrbs() {
+  for (const o of orbs) {
+    const [r, g, b] = orbColor(o);
+    const pulse = 1 + 0.15 * Math.sin(state.time * 4 + o.phase);
+    const R = CONFIG.ORB_RADIUS * pulse;
+    const gr = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, R * 3);
+    gr.addColorStop(0, `rgba(255,255,255,1)`);
+    gr.addColorStop(0.25, `rgba(${r},${g},${b},0.95)`);
+    gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.arc(o.x, o.y, R * 3, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+/* Petits éclats visibles même dans le noir, pour savoir où aller */
+function drawOrbGlints() {
+  ctx.globalCompositeOperation = 'lighter';
+  for (const o of orbs) {
+    const [r, g, b] = orbColor(o);
+    const a = 0.45 + 0.25 * Math.sin(state.time * 3 + o.phase);
+    ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
+    ctx.beginPath(); ctx.arc(o.x, o.y, o.blue ? 3 : 2.3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawShadowBodies() {
+  for (const s of shadows) {
+    // contour ondulant
+    ctx.beginPath();
+    const N = 14;
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const rr = s.r * (1 + 0.13 * Math.sin(state.time * 3 + i * 1.7 + s.phase)
+                          + 0.07 * Math.sin(state.time * 5.3 + i * 2.9));
+      const x = s.x + Math.cos(a) * rr, y = s.y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 1.2);
+    g.addColorStop(0, '#000000');
+    g.addColorStop(0.7, 'rgba(4,2,12,0.97)');
+    g.addColorStop(1, 'rgba(25,12,45,0.6)');
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+}
+
+/* Yeux : nets dans le halo, à peine visibles dans le noir */
+function drawShadowEyes() {
+  const R = haloRadius();
+  for (const s of shadows) {
+    const d = dist(s.x, s.y, firefly.x, firefly.y) || 1;
+    ctx.globalAlpha = d < R ? 1 : 0.3;
+    const lookX = (firefly.x - s.x) / d, lookY = (firefly.y - s.y) / d;
+    const blinking = s.blink < 0;
+    const eyeH = blinking ? 0.6 : s.r * 0.2;
+    const eyeW = s.r * 0.16;
+    for (const side of [-1, 1]) {
+      const ex = s.x + side * s.r * 0.33 + lookX * s.r * 0.12;
+      const ey = s.y - s.r * 0.12 + lookY * s.r * 0.12;
+      ctx.fillStyle = s.flee > 0 ? '#cfe6ff' : '#ffffff';
+      ctx.beginPath(); ctx.ellipse(ex, ey, eyeW, eyeH, 0, 0, Math.PI * 2); ctx.fill();
+      if (!blinking) {
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(ex + lookX * eyeW * 0.4, ey + lookY * eyeH * 0.4, eyeW * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawTrail() {
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < trail.length; i++) {
+    const t = i / trail.length;
+    ctx.fillStyle = `rgba(255,200,90,${t * 0.35})`;
+    ctx.beginPath(); ctx.arc(trail[i].x, trail[i].y, 1 + t * 4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawParticles() {
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.max;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawFirefly() {
+  const x = firefly.x, y = firefly.y;
+  const pulse = 1 + 0.2 * Math.sin(state.time * 10);
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, 28 * pulse);
+  g.addColorStop(0, 'rgba(255,250,220,1)');
+  g.addColorStop(0.2, 'rgba(255,215,106,0.9)');
+  g.addColorStop(1, 'rgba(255,170,50,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, 28 * pulse, 0, Math.PI * 2); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+
+  // petites ailes battantes
+  const flap = Math.abs(Math.sin(state.time * 30)) * 0.6 + 0.4;
+  ctx.fillStyle = 'rgba(220,230,255,0.45)';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(x + side * 5, y - 4, 5 * flap, 3, side * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#fffbe8';
+  ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawFlash() {
+  if (state.flash <= 0) return;
+  const f = state.flash;
+  // voile bleu sur tout l'écran
+  ctx.fillStyle = `rgba(150,205,255,${f * f * 0.45})`;
+  ctx.fillRect(-50, -50, W + 100, H + 100);
+  // onde de choc
+  const r = (1 - f) * Math.max(W, H) * 1.1;
+  ctx.strokeStyle = `rgba(200,235,255,${f})`;
+  ctx.lineWidth = 6 * f + 1;
+  ctx.beginPath(); ctx.arc(state.flashX, state.flashY, r, 0, Math.PI * 2); ctx.stroke();
+}
+
+function drawLevelText() {
+  if (state.levelText <= 0 || state.mode !== 'play') return;
+  const a = Math.min(1, state.levelText);
+  ctx.globalAlpha = a;
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = '300 32px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#ffc94d'; ctx.shadowBlur = 16;
+  ctx.fillText('Niveau ' + (state.level + 1), W / 2, H * 0.22);
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+}
+
+/* =====================================================================
+   BOUCLE PRINCIPALE
+   ===================================================================== */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); // évite les sauts après une pause d'onglet
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+resize();
+firefly.x = firefly.tx = W / 2;
+firefly.y = firefly.ty = H / 2;
+ui.best.textContent = state.best;
+if (state.best > 0) ui.titleBest.textContent = 'Record : ' + state.best;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
