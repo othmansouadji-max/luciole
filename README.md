@@ -11,3 +11,7 @@ Dans le dossier [`arena/`](arena/) : jeu de tir 3D low-poly contre des bots. Fic
 ## Le Château de Morvenne (horreur gothique)
 
 Dans le dossier [`morvenne/`](morvenne/) : jeu d'horreur 3D à la première personne, sans combat. Fichier jouable hors ligne : `morvenne/dist/index.html`.
+
+## Arène — version Roblox
+
+Version PvP (sans bots) avec boutique en pièces et en Robux dans [`roblox/`](roblox/). Ouvre `roblox/Arene.rbxlx` dans Roblox Studio et suis [`roblox/README.md`](roblox/README.md).
