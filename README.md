@@ -18,4 +18,4 @@ Version PvP (sans bots) avec boutique en pièces et en Robux dans [`roblox/`](ro
 
 ## Cité Libre (multijoueur en ligne, 4 joueurs)
 
-Dans le dossier [`cite/`](cite/) : ville 3D low-poly avec braquages, police, voitures et armes, jouable entre amis via des salons à code. Lancer avec `npm install && npm start` dans `cite/`, voir [`cite/README.md`](cite/README.md).
+Dans le dossier [`cite/`](cite/) : ville 3D low-poly avec braquages, police, voitures et armes, jouable entre amis via des salons à code. Jouer : https://othmansouadji-max.github.io/luciole/cite/play/ — ou avec son propre serveur : `npm install && npm start` dans `cite/`, voir [`cite/README.md`](cite/README.md).

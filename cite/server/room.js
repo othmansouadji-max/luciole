@@ -3,11 +3,11 @@ import { MAX_PLAYERS, NET_RATE, PLAYER_HP, MAX_ARMOR, RESPAWN_DELAY, RECONNECT_G
 import { WEAPONS, HEADSHOT_MULT, POLICE_CAR_HP } from '../shared/weapons.js';
 import { VEHICLES } from '../shared/vehicles.js';
 import { buildMap, lineClear, collideCircle, nearestRoadIndex, WORLD } from '../shared/map.js';
-import crypto from 'crypto';
 
 const MAP = buildMap();
 const DT = 1 / NET_RATE;
 const now = () => Date.now();
+const newToken = () => Array.from({ length: 24 }, () => ((Math.random() * 16) | 0).toString(16)).join('');
 
 export class Room {
   constructor(code, onEmpty) {
@@ -28,19 +28,23 @@ export class Room {
   get connectedCount() { let n = 0; for (const p of this.players.values()) if (p.connected) n++; return n; }
 
   // ---------- gestion des joueurs ----------
-  addPlayer(ws, name, color) {
-    if (this.players.size >= MAX_PLAYERS) return null;
-    const id = this.nextId++;
+  makePlayer(id, ws, name, color) {
     const spawn = MAP.spawns[(id - 1) % MAP.spawns.length];
-    const p = {
-      id, ws, name, color, token: crypto.randomBytes(12).toString('hex'),
-      connected: true, discAt: 0, host: this.players.size === 0,
+    return {
+      id, ws, name, color, token: newToken(),
+      connected: !!ws, discAt: ws ? 0 : now(), host: false,
       pos: [spawn[0], 0.2, spawn[1]], st: null, car: null, mode: 0,
       hp: PLAYER_HP, armor: 0, alive: true, respawnAt: 0,
       money: 0, pending: 0, kills: 0, deaths: 0, wanted: 0, unseenT: 0, heat: 0,
       lastFire: {}, lastRocket: 0, lastMsg: 0, msgCount: 0,
     };
-    this.players.set(id, p);
+  }
+
+  addPlayer(ws, name, color) {
+    if (this.players.size >= MAX_PLAYERS) return null;
+    const p = this.makePlayer(this.nextId++, ws, name, color);
+    p.host = this.players.size === 0;
+    this.players.set(p.id, p);
     this.sendJoined(p);
     this.note(`${p.name} a rejoint le salon`, p.id);
     this.broadcastLobby();
@@ -48,9 +52,25 @@ export class Room {
     return p;
   }
 
-  resume(ws, token) {
+  // reconstruction du salon par un nouvel hôte (mode pair-à-pair, après départ de l'ancien hôte)
+  restore(rows, state, selfId) {
+    this.state = state === 'game' ? 'game' : 'lobby';
+    let max = 0;
+    for (const r of rows) {
+      const [id, name, color, money, pending, kills, deaths, wanted, hp, armor, alive] = r;
+      const p = this.makePlayer(id, null, name, color);
+      Object.assign(p, { money, pending, kills, deaths, wanted, hp: hp > 0 ? hp : PLAYER_HP, armor, migrated: true, host: id === selfId });
+      if (!alive) { p.alive = false; p.hp = 0; p.wanted = 0; p.respawnAt = now() + 2000; }
+      this.players.set(id, p);
+      max = Math.max(max, id);
+    }
+    this.nextId = max + 1;
+  }
+
+  resume(ws, token, id = 0) {
     for (const p of this.players.values()) {
-      if (p.token === token) {
+      if (p.token === token || (p.migrated && p.id === id)) {
+        if (p.migrated && token) { p.token = token; p.migrated = false; }
         if (p.ws && p.ws !== ws) { try { p.ws.close(4000, 'remplacé'); } catch {} }
         p.ws = ws; p.connected = true; p.discAt = 0;
         if (![...this.players.values()].some(q => q.host && q.connected)) this.setHost(p);

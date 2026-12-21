@@ -1,5 +1,5 @@
 // Menu principal, salon d'attente, lancement de la partie
-import { Net } from './net.js';
+import { Net, P2P } from './net.js';
 import { Game } from './game.js';
 import { Audio } from './audio.js';
 import { PLAYER_COLORS } from '../../shared/constants.js';
@@ -39,7 +39,7 @@ $('btnCreate').onclick = async () => {
   const name = getName(); if (!name) return;
   audio.init(); busy(true); menuError('');
   try { await net.connect({ t: 'create', name, color }); }
-  catch (e) { menuError('Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
+  catch (e) { menuError(P2P ? 'Connexion impossible. Vérifie ta connexion internet et réessaie.' : 'Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
   busy(false);
 };
 $('btnJoin').onclick = async () => {
@@ -48,7 +48,7 @@ $('btnJoin').onclick = async () => {
   if (code.length !== 5) { menuError('Entre un code de salon à 5 lettres'); $('code').focus(); return; }
   audio.init(); busy(true); menuError('');
   try { await net.connect({ t: 'join', code, name, color }); }
-  catch (e) { menuError('Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
+  catch (e) { if (!$('menuErr').textContent) menuError(P2P ? 'Connexion impossible. Vérifie le code et ta connexion internet.' : 'Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
   busy(false);
 };
 $('code').addEventListener('input', () => { $('code').value = $('code').value.toUpperCase().replace(/[^A-Z]/g, ''); });
@@ -124,8 +124,8 @@ net.on('start', m => {
   game.hud.chat(null, null, `Salon ${me.code} — invite tes amis avec ce code`);
 });
 
-net.onStatus = (s, n) => {
-  if (s === 'reconnecting' && me) { $('reconnect').classList.remove('hidden'); $('reconnectMsg').textContent = `Reconnexion… (tentative ${n})`; }
+net.onStatus = (s, n, msg) => {
+  if (s === 'reconnecting' && me) { $('reconnect').classList.remove('hidden'); $('reconnectMsg').textContent = `${msg || 'Reconnexion…'} (tentative ${n})`; }
   if (s === 'open') $('reconnect').classList.add('hidden');
   if (s === 'failed') { $('reconnectMsg').textContent = 'Impossible de se reconnecter.'; setTimeout(() => leave(), 2500); }
 };

@@ -2,7 +2,15 @@
 
 Jeu 3D low-poly à la troisième personne, jouable dans le navigateur entre amis : braquages, police, voitures, armes. Aucun asset externe : modèles, textures et sons sont générés en code.
 
-## Lancer
+## Jouer dans le navigateur (GitHub Pages)
+
+Version en ligne, sans installation : https://othmansouadji-max.github.io/luciole/cite/play/
+
+Dans cette version, il n'y a pas de serveur : les navigateurs se connectent directement entre eux (WebRTC, via le service de mise en relation public de PeerJS). Le navigateur du chef du salon fait tourner la logique du serveur (`server/hub.js` et `server/room.js`, le même code). Si le chef quitte, le joueur suivant reprend le salon et les autres s'y reconnectent automatiquement ; l'argent et les scores sont conservés, la police et les braquages en cours repartent de zéro. Le chef doit garder l'onglet du jeu au premier plan (un onglet en arrière-plan est ralenti par le navigateur).
+
+Recompiler cette version après une modification : `npm run build:pages` (écrit dans `play/`, à committer).
+
+## Lancer avec le serveur Node
 
 ```bash
 npm install
