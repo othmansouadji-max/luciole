@@ -187,3 +187,57 @@ export function rayCar(ray, model, def, maxD) {
   const d = hp.distanceTo(ray.origin);
   return d <= maxD ? { d, p: hp.clone() } : null;
 }
+
+// voitures de la circulation (simulées par le serveur)
+export class TrafficCar {
+  constructor(scene, id, type, color) {
+    this.id = id; this.scene = scene; this.type = type; this.def = VEHICLES[type];
+    this.model = createCar(type, CAR_COLORS[color] || '#ccc');
+    scene.add(this.model);
+    this.buf = []; this.pos = new THREE.Vector3(); this.yaw = 0; this.speed = 0; this.steer = 0;
+  }
+  push(T, x, z, yaw, speed) { this.buf.push({ T, x, z, yaw, speed }); if (this.buf.length > 30) this.buf.shift(); }
+  update(rt, dt, t) {
+    const s = sample(this.buf, rt);
+    if (!s) return;
+    const [a, b, k] = s;
+    const py = this.yaw;
+    this.pos.set(lerp(a.x, b.x, k), 0, lerp(a.z, b.z, k));
+    this.yaw = angleLerp(a.yaw, b.yaw, k);
+    this.speed = lerp(a.speed, b.speed, k);
+    let dy = this.yaw - py; while (dy > Math.PI) dy -= Math.PI * 2; while (dy < -Math.PI) dy += Math.PI * 2;
+    const st = Math.abs(this.speed) > 1 && dt > 0 ? Math.max(-0.6, Math.min(0.6, dy / dt * this.def.len * 0.62 / this.speed)) : 0;
+    this.steer += (st - this.steer) * Math.min(1, dt * 6);
+    this.model.position.copy(this.pos); this.model.rotation.y = this.yaw;
+    animateCar(this.model, dt, this.speed, this.steer, false, t);
+  }
+  dispose() { this.scene.remove(this.model); }
+}
+
+// piétons (simulés par le serveur) : état 0 marche, 1 fuite, 2 à terre
+const PED_SHIRTS = ['#c0392b', '#2980b9', '#27ae60', '#8e44ad', '#f39c12', '#16a085', '#7f8c8d', '#d35400', '#2c3e50', '#e84393'];
+export class Ped {
+  constructor(scene, id, look) {
+    this.id = id; this.scene = scene;
+    this.ch = createCharacter(PED_SHIRTS[look % PED_SHIRTS.length]);
+    scene.add(this.ch.root);
+    this.buf = []; this.pos = new THREE.Vector3(); this.yaw = 0; this.state = 0; this.downT = 0;
+  }
+  push(T, x, z, yaw, state) { this.buf.push({ T, x, z, yaw, state }); if (this.buf.length > 30) this.buf.shift(); }
+  update(rt, dt, camPos, maxDist) {
+    const s = sample(this.buf, rt);
+    if (!s) return;
+    const [a, b, k] = s;
+    this.pos.set(lerp(a.x, b.x, k), 0.2, lerp(a.z, b.z, k));
+    if (Math.hypot(a.x - b.x, a.z - b.z) > 10) this.pos.set(b.x, 0.2, b.z);
+    this.yaw = angleLerp(a.yaw, b.yaw, k);
+    this.state = b.state;
+    const vis = this.pos.distanceTo(camPos) < maxDist;
+    this.ch.root.visible = vis;
+    if (!vis) return;
+    this.ch.root.position.copy(this.pos);
+    this.ch.root.rotation.y = this.yaw;
+    this.ch.animate(this.state === 2 ? 4 : this.state === 1 ? 2 : 1, dt, 0, false, 0);
+  }
+  dispose() { this.scene.remove(this.ch.root); }
+}

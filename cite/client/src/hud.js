@@ -2,6 +2,7 @@
 import { WEAPONS } from '../../shared/weapons.js';
 import { VEHICLES, CAR_COLORS } from '../../shared/vehicles.js';
 import { HALF, WORLD } from '../../shared/map.js';
+import { UPGRADES, UPGRADE_MAX, upgradeCost } from '../../shared/upgrades.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -20,10 +21,49 @@ export class HUD {
   }
   show(on) { this.el.classList.toggle('hidden', !on); }
 
-  setHealth(hp, armor) {
-    $('hpBar').style.width = Math.max(0, hp) + '%';
-    $('hpBar').style.background = hp < 30 ? '#ff3b3b' : '#4cd964';
-    $('arBar').style.width = Math.max(0, armor) + '%';
+  setHealth(hp, armor, maxHp = 100, maxAr = 100) {
+    $('hpBar').style.width = Math.max(0, hp / maxHp * 100) + '%';
+    $('hpBar').style.background = hp < maxHp * 0.3 ? '#ff3b3b' : '#4cd964';
+    $('arBar').style.width = Math.max(0, armor / maxAr * 100) + '%';
+    $('bars').style.width = (200 * Math.max(1, maxHp / 100)) + 'px';
+  }
+  // indicateur de direction des dégâts (angle relatif à la caméra, 0 = devant)
+  damageDir(rel) {
+    const d = $('dmgDir');
+    d.style.transform = `rotate(${rel}rad)`;
+    d.style.transition = 'none'; d.style.opacity = 1;
+    requestAnimationFrame(() => { d.style.transition = 'opacity 1s'; d.style.opacity = 0; });
+  }
+  // chiffre de dégâts flottant à une position écran
+  damageNumber(x, y, a, crit) {
+    const d = document.createElement('div');
+    d.textContent = a; if (crit) d.className = 'crit';
+    d.style.left = x + 'px'; d.style.top = y + 'px';
+    $('dmgNums').appendChild(d);
+    requestAnimationFrame(() => { d.style.transform = `translate(-50%, -${90 + Math.random() * 30}%) translateY(-40px)`; d.style.opacity = 0; });
+    setTimeout(() => d.remove(), 800);
+  }
+  aimTarget(x, y, lock) {
+    const t = $('aimTarget');
+    if (x == null) { t.style.display = 'none'; return; }
+    t.style.display = 'block'; t.style.left = x + 'px'; t.style.top = y + 'px';
+    t.classList.toggle('lock', !!lock);
+  }
+
+  // ---------- améliorations ----------
+  showUpgrades(on, levels, money, onBuy, onClose) {
+    const m = $('upmenu');
+    m.classList.toggle('hidden', !on);
+    if (!on) return;
+    m.innerHTML = `<h2>Améliorations du personnage</h2><div class="sub">Argent : <b style="color:#7dd87d">${money.toLocaleString('fr-FR')} $</b> — gagné en braquant, encaissé une fois la police semée. Progression sauvegardée sur cet appareil.</div>
+      <div class="grid">${UPGRADES.map((u, i) => {
+        const l = levels[i] | 0, cost = upgradeCost(l);
+        const btn = l >= UPGRADE_MAX ? '<button disabled>Max</button>' : `<button data-u="${i}" ${money < cost ? 'disabled' : ''}>${cost.toLocaleString('fr-FR')} $</button>`;
+        return `<div class="up"><div class="ic">${u.icon}</div><div class="tx"><b>${u.name}</b> <span style="opacity:.6">niv. ${l}/${UPGRADE_MAX}</span><small>${u.desc}</small><div class="pips">${Array.from({ length: UPGRADE_MAX }, (_, k) => `<i class="${k < l ? 'on' : ''}"></i>`).join('')}</div></div>${btn}</div>`;
+      }).join('')}</div>
+      <div class="row"><button id="upClose" class="alt">Fermer (U / Échap)</button></div>`;
+    m.querySelectorAll('button[data-u]').forEach(b => b.onclick = () => onBuy(+b.dataset.u));
+    $('upClose').onclick = onClose;
   }
   setMoney(m, pending) {
     $('money').textContent = money(m);
@@ -157,13 +197,14 @@ export class HUD {
     const s = $('scoreboard');
     s.classList.toggle('hidden', !on);
     if (!on) return;
-    const rows = [...stats].sort((a, b) => (b[3] + b[4]) - (a[3] + a[4]));
-    s.innerHTML = `<h2>Classement</h2><table><tr><th>#</th><th>Joueur</th><th>Argent</th><th>Butin</th><th>K.O.</th><th>Morts</th><th>★</th></tr>${rows.map((r, i) =>
-      `<tr${r[0] === myId ? ' style="font-weight:800"' : ''}><td>${i + 1}</td><td><span style="color:${r[2]}">●</span> ${esc(r[1])}${r[11] ? ' 👑' : ''}${r[12] ? '' : ' <small>(déconnecté)</small>'}</td><td>${money(r[3])}</td><td>${money(r[4])}</td><td>${r[5]}</td><td>${r[6]}</td><td>${r[7]}</td></tr>`).join('')}</table>`;
+    const rows = [...stats].sort((a, b) => (b[13] || 0) - (a[13] || 0) || b[3] - a[3]);
+    const lv = r => (r[14] || []).reduce((x, y) => x + y, 0);
+    s.innerHTML = `<h2>Classement</h2><table><tr><th>#</th><th>Joueur</th><th>Gagné (salon)</th><th>Argent</th><th>Butin</th><th>Niv.</th><th>K.O.</th><th>Morts</th><th>★</th></tr>${rows.map((r, i) =>
+      `<tr${r[0] === myId ? ' style="font-weight:800"' : ''}><td>${i + 1}</td><td><span style="color:${r[2]}">●</span> ${esc(r[1])}${r[11] ? ' 👑' : ''}${r[12] ? '' : ' <small>(déconnecté)</small>'}</td><td>${money(r[13] || 0)}</td><td>${money(r[3])}</td><td>${money(r[4])}</td><td>${lv(r)}</td><td>${r[5]}</td><td>${r[6]}</td><td>${r[7]}</td></tr>`).join('')}</table>`;
   }
   topRight(stats) {
-    const rows = [...stats].sort((a, b) => b[3] - a[3]);
-    $('topright').innerHTML = rows.map(r => `<div><span style="color:${r[2]}">●</span> ${esc(r[1])} — ${money(r[3])}${r[7] ? ' ' + '★'.repeat(r[7]) : ''}</div>`).join('');
+    const rows = [...stats].sort((a, b) => (b[13] || 0) - (a[13] || 0));
+    $('topright').innerHTML = rows.map(r => `<div><span style="color:${r[2]}">●</span> ${esc(r[1])} — ${money(r[13] || 0)} gagnés${r[7] ? ' ' + '★'.repeat(r[7]) : ''}</div>`).join('');
   }
 
   // ---------- minicarte (orientée selon la caméra) ----------
@@ -199,6 +240,7 @@ export class HUD {
     const blink = Math.floor(performance.now() / 250) % 2;
     for (const p of police) dot(p.x, p.z, 4.5, blink ? '#ff3b3b' : '#3b6bff', '', false);
     for (const o of others) dot(o.x, o.z, 5, o.color);
+    if (this.mmExtra) for (const c of this.mmExtra) dot(c.x, c.z, 2.2, '#dddddd', '', false);
     g.restore();
     g.save(); g.translate(S / 2, S / 2); g.rotate(this.arrowRot || 0);
     g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = 1.5;

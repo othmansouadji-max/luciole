@@ -5,9 +5,11 @@ import { collideCircle, groundY } from '../../shared/map.js';
 import { createCar, animateCar, burnCar } from './models.js';
 
 export class Car {
-  constructor(scene, typeIdx, color, x, z, yaw) {
+  // mult : bonus de l'amélioration Conduite { speed, hp }
+  constructor(scene, typeIdx, color, x, z, yaw, mult = { speed: 1, hp: 1 }) {
     this.type = typeIdx;
-    this.def = VEHICLES[typeIdx];
+    const base = VEHICLES[typeIdx];
+    this.def = { ...base, maxSpeed: base.maxSpeed * mult.speed, accel: base.accel * mult.speed, hp: Math.round(base.hp * mult.hp) };
     this.color = color;
     this.model = createCar(typeIdx, color);
     scene.add(this.model);
@@ -26,6 +28,7 @@ export class Car {
     this.lean = 0;
     this.smokeT = 0;
     this.lastImpact = 0;
+    this.slip = 0; this.roll = 0; this.pitch = 0; this.prevFwd = 0;
     this.sync();
   }
 
@@ -79,6 +82,13 @@ export class Car {
     this.pos.x += this.vel.x * dt;
     this.pos.z += this.vel.y * dt;
     this.speed = fwd;
+    this.slip = Math.abs(lat) + (ctrl.handbrake && Math.abs(fwd) > 6 ? 3 : 0);
+    // roulis et tangage visuels
+    const acc = dt > 0 ? (fwd - this.prevFwd) / dt : 0;
+    this.prevFwd = fwd;
+    const tr = Math.max(-0.1, Math.min(0.1, -yr * fwd * 0.004)), tp = Math.max(-0.05, Math.min(0.05, -acc * 0.003));
+    this.roll += (tr - this.roll) * Math.min(1, dt * 6);
+    this.pitch += (tp - this.pitch) * Math.min(1, dt * 6);
 
     // collisions avec les bâtiments
     const cs = this.circles();
@@ -133,6 +143,9 @@ export class Car {
       const lean = -this.steer * Math.min(1, Math.abs(this.speed) / 15) * 1.2;
       this.lean += (lean - this.lean) * Math.min(1, dt * 6);
       this.model.rotation.z = this.lean;
+    } else if (this.model.userData.body) {
+      this.model.userData.body.rotation.z = this.roll;
+      this.model.userData.body.rotation.x = this.pitch;
     }
     animateCar(this.model, dt, this.speed, this.steer, this.siren, performance.now() / 1000);
   }

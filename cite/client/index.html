@@ -24,10 +24,11 @@
       <input id="code" maxlength="5" placeholder="CODE" autocomplete="off" />
       <button id="btnJoin" class="big alt">Rejoindre un salon</button>
     </div>
+    <div class="row gfx"><span>Graphismes</span><select id="gfx"><option value="high">Élevés</option><option value="medium">Moyens</option><option value="low">Bas (PC modeste)</option></select></div>
     <div id="menuErr" class="err"></div>
     <div class="help">
       <b>Commandes</b> — ZQSD/WASD : bouger · Souris : viser · Clic : tirer · Clic droit : viser/zoom · Maj : sprint · Espace : sauter / frein à main<br>
-      E/F : monter/descendre d'un véhicule, interagir · M : menu véhicules · 1-6 ou maintenir A/Q : roue des armes · H : klaxon · G : sirène · T : chat · Tab : classement · R : recharger
+      E/F : monter/descendre d'un véhicule, voler une voiture, interagir · M : menu véhicules · U : améliorations · 1-6 ou maintenir A/Q : roue des armes · H : klaxon · G : sirène · T : chat · Tab : classement · R : recharger
     </div>
   </div>
 </div>
@@ -79,6 +80,10 @@
   <div id="chat"><div id="chatLog"></div><input id="chatInput" maxlength="140" class="hidden" placeholder="Message… (Entrée pour envoyer, Échap pour annuler)" /></div>
   <div id="wheel" class="hidden"></div>
   <div id="vmenu" class="hidden"></div>
+  <div id="upmenu" class="hidden"></div>
+  <div id="dmgDir"></div>
+  <div id="dmgNums"></div>
+  <div id="aimTarget"></div>
   <div id="scoreboard" class="hidden"></div>
   <div id="death" class="hidden"><h1>K.O.</h1><p id="deathMsg"></p></div>
   <div id="clickToPlay" class="hidden">Cliquez pour jouer</div>

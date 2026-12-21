@@ -118,3 +118,27 @@ label input { display: block; width: 100%; margin-top: 6px; }
 #death h1 { font-size: 80px; margin: 0; font-style: italic; color: #ff5a5a; }
 #clickToPlay { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); background: #000c; padding: 14px 26px; border-radius: 10px; font-size: 20px; font-weight: 700; }
 #roomTag { position: absolute; left: 230px; bottom: 18px; font-size: 12px; opacity: .6; }
+
+.row.gfx { align-items: center; }
+.row.gfx span { flex: 0 0 auto; font-weight: 600; }
+select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 2px solid #3d4b5c; background: #18202b; color: #fff; }
+#upmenu { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #0d1520f2; border-radius: 14px; padding: 22px 26px; pointer-events: auto; border: 1px solid #fff2; width: min(820px, 96vw); }
+#upmenu h2 { margin: 0 0 4px; }
+#upmenu .sub { margin: 0 0 14px; }
+#upmenu .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+#upmenu .up { display: flex; gap: 12px; align-items: center; background: #ffffff0d; border-radius: 10px; padding: 10px 12px; }
+#upmenu .up .ic { font-size: 28px; width: 36px; text-align: center; }
+#upmenu .up .tx { flex: 1; }
+#upmenu .up b { font-size: 15px; }
+#upmenu .up small { display: block; opacity: .65; font-size: 11.5px; line-height: 1.3; margin: 2px 0 5px; }
+#upmenu .pips { display: flex; gap: 3px; }
+#upmenu .pips i { width: 22px; height: 6px; border-radius: 3px; background: #ffffff22; }
+#upmenu .pips i.on { background: #ffd166; }
+#upmenu .up button { min-width: 104px; padding: 8px 10px; font-size: 13px; background: linear-gradient(135deg, #2a9d8f, #1d6f65); }
+#upmenu .up button:disabled { background: #444; }
+#dmgDir { position: absolute; left: 50%; top: 50%; width: 260px; height: 260px; margin: -130px 0 0 -130px; border-radius: 50%; opacity: 0; transition: opacity .6s;
+  background: conic-gradient(from -20deg, #ff2b2bcc 0deg 40deg, transparent 40deg); -webkit-mask: radial-gradient(circle, transparent 112px, #000 114px, #000 128px, transparent 130px); mask: radial-gradient(circle, transparent 112px, #000 114px, #000 128px, transparent 130px); }
+#dmgNums div { position: absolute; font-weight: 900; font-size: 18px; color: #fff; text-shadow: 0 0 4px #000, 0 2px 2px #000; transform: translate(-50%, -50%); transition: transform .7s ease-out, opacity .7s; white-space: nowrap; }
+#dmgNums div.crit { color: #ffd166; font-size: 22px; }
+#aimTarget { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #ff3b3b; transform: rotate(45deg); display: none; box-shadow: 0 0 6px #ff3b3b; }
+#aimTarget.lock { background: #ff3b3b33; }
