@@ -136,7 +136,7 @@ export class Player {
     this.hideYaw = h.yaw; this.yaw = h.yaw; this.pitch = -0.05; this.breath = Math.max(this.breath, 0.6);
     const g = this.game.ghost;
     // vue par la Veilleuse en entrant ?
-    this.hiddenSeen = g.active && g.state === 'chase' && g.lost < 0.6 && g.pos.distanceTo(h.group.position) < 14;
+    this.hiddenSeen = g.active && g.state === 'chase' && (g.remote || g.tgt === this) && g.lost < 0.6 && g.pos.distanceTo(h.group.position) < 14;
   }
   exitHide() {
     const h = this.hidden; if (!h) return;

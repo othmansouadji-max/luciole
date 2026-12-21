@@ -6,6 +6,8 @@ import { UI } from './ui.js';
 import { Game } from './game.js';
 import { PROLOGUE } from './story.js';
 import { hasSave, readSave } from './save.js';
+import { Net, MAX_PLAYERS } from './net.js';
+import { Coop } from './coop.js';
 
 const $ = (id) => document.getElementById(id);
 const settings = loadSettings();
@@ -37,6 +39,81 @@ $('bNew').onclick = () => {
 $('bContinue').onclick = () => {
   const data = readSave(); if (!data) return;
   audio.init(); ui.hide('menu'); game.startFromSave(data); play();
+};
+
+// ---------- Multijoueur : salon ----------
+let net = null;
+const mpStatus = (t) => ($('mpStatus').textContent = t || '');
+const NAME_KEY = 'morvenne_name';
+function mpReset() {
+  if (net) net.close(); net = null;
+  $('mpSetup').style.display = ''; $('mpLobby').style.display = 'none'; mpStatus('');
+  $('mpHost').disabled = $('mpJoin').disabled = false;
+}
+function mpName() {
+  const n = $('mpName').value.trim() || 'Restaurateur';
+  try { localStorage.setItem(NAME_KEY, n); } catch { /* rien */ }
+  return n;
+}
+function showLobby() {
+  $('mpSetup').style.display = 'none'; $('mpLobby').style.display = '';
+  $('mpCodeShow').textContent = net.code;
+  $('mpStart').style.display = net.isHost ? '' : 'none';
+  refreshLobby();
+}
+function refreshLobby() {
+  if (!net) return;
+  const list = $('mpList'); list.innerHTML = '';
+  const roster = [...net.players.entries()].sort((a, b) => a[1].slot - b[1].slot);
+  for (const [id, p] of roster) {
+    const d = document.createElement('div');
+    d.textContent = `${p.name}${p.slot === 0 ? ' (hôte)' : ''}${id === net.id ? ' — vous' : ''}`;
+    list.append(d);
+  }
+  const left = MAX_PLAYERS - net.count;
+  if (!net.started) mpStatus(net.isHost ? (net.count < 2 ? 'En attente de joueurs… (vous pouvez aussi lancer seul)' : `${net.count}/${MAX_PLAYERS} joueurs${left ? '' : ' — salon complet'}`) : 'En attente du lancement par l\'hôte…');
+}
+// Démarrage commun (hôte et invités) ; snap = état d'une partie déjà en cours
+function beginCoop(diff, snap) {
+  ui.hide('mp'); ui.hide('menu');
+  net.onRoster = null;
+  new Coop(game, net);
+  game.startCoop(diff);
+  if (snap) game.coop.onSync(snap, null);
+  ui.prologue(PROLOGUE).then(() => { if (game.mode === 'wait') game.mode = 'play'; play(); });
+}
+$('bMulti').onclick = () => {
+  audio.init(); ui.hide('menu'); ui.show('mp'); mpReset();
+  try { $('mpName').value = localStorage.getItem(NAME_KEY) || ''; } catch { /* rien */ }
+};
+$('mpBack').onclick = () => { mpReset(); ui.hide('mp'); ui.show('menu'); };
+$('mpHost').onclick = async () => {
+  $('mpHost').disabled = $('mpJoin').disabled = true; mpStatus('Création du salon…');
+  net = new Net(mpName());
+  try { await net.host(); } catch (e) { mpStatus('Impossible de créer le salon : ' + (e.type || e.message) + '. Vérifiez votre connexion.'); $('mpHost').disabled = $('mpJoin').disabled = false; net = null; return; }
+  net.onRoster = refreshLobby;
+  showLobby();
+};
+$('mpJoin').onclick = async () => {
+  const code = $('mpCode').value.trim().toUpperCase();
+  if (code.length !== 5) return mpStatus('Le code fait 5 caractères.');
+  $('mpHost').disabled = $('mpJoin').disabled = true; mpStatus('Connexion au salon ' + code + '…');
+  net = new Net(mpName());
+  net.onRoster = refreshLobby;
+  net.onClose = () => { mpReset(); mpStatus('L\'hôte a fermé le salon.'); };
+  net.onMessage = (m) => { if (m.t === 'start') beginCoop(m.diff, null); };
+  try {
+    const w = await net.join(code);
+    if (w.started && w.snap) return beginCoop(w.snap.diff, w.snap.sync);
+    showLobby();
+  } catch (e) { net = null; mpStatus(e.message); $('mpHost').disabled = $('mpJoin').disabled = false; }
+};
+$('mpCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('mpJoin').click(); });
+$('mpCopy').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(net.code).then(() => mpStatus('Code copié.'), () => {}); };
+$('mpStart').onclick = () => {
+  if (!net || !net.isHost) return;
+  net.started = true; net.broadcast({ t: 'start', diff: settings.difficulty });
+  beginCoop(settings.difficulty, null);
 };
 
 // ---------- Options ----------
