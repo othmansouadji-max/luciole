@@ -24,6 +24,24 @@ export class FX {
     this.add(f, 0.05, (it, k) => f.scale.setScalar(1.4 * (1 - k) + 0.2));
   }
 
+  // rayon laser (yeux de Superman) : deux faisceaux rouges lumineux
+  beam(from, to) {
+    if (!this.beamGeo) {
+      this.beamGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6, 1, true); this.beamGeo.rotateX(Math.PI / 2); this.beamGeo.translate(0, 0, 0.5);
+      this.beamMat = new THREE.MeshBasicMaterial({ color: '#ff2a1a', transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending });
+    }
+    const dir = to.clone().sub(from), len = dir.length();
+    if (len < 0.01) return;
+    const side = new THREE.Vector3(-dir.z, 0, dir.x).normalize().multiplyScalar(0.06);
+    for (const s of [-1, 1]) {
+      const m = new THREE.Mesh(this.beamGeo, this.beamMat);
+      m.position.copy(from).addScaledVector(side, s);
+      m.lookAt(to.clone().addScaledVector(side, s * 0.2));
+      m.scale.set(1, 1, len);
+      this.add(m, 0.08, (it, k) => m.scale.set(1 - k * 0.7, 1 - k * 0.7, len));
+    }
+  }
+
   impact(p, color = '#d8d8d8') {
     const m = new THREE.MeshBasicMaterial({ color });
     for (let i = 0; i < 4; i++) {
@@ -77,8 +95,8 @@ export class FX {
       if (it.update) it.update(it, k, dt);
       if (it.t >= it.life) {
         this.scene.remove(it.obj);
-        if (it.obj.geometry && it.obj.geometry !== this.flashGeo && it.obj.geometry !== this.puffGeo && it.obj.geometry !== this.sparkGeo) it.obj.geometry.dispose();
-        if (it.obj.material && it.obj.material !== this.flashMat && it.obj.material !== this.tracerMat) it.obj.material.dispose();
+        if (it.obj.geometry && it.obj.geometry !== this.flashGeo && it.obj.geometry !== this.puffGeo && it.obj.geometry !== this.sparkGeo && it.obj.geometry !== this.beamGeo) it.obj.geometry.dispose();
+        if (it.obj.material && it.obj.material !== this.flashMat && it.obj.material !== this.tracerMat && it.obj.material !== this.beamMat) it.obj.material.dispose();
         this.items.splice(i, 1);
       }
     }

@@ -74,6 +74,7 @@ export class Audio {
     if (vol < 0.01) return;
     const c = this.ctx, t = c.currentTime;
     const P = [
+      null,
       { f: 1800, dur: 0.18, g: 0.5, low: 140 },
       { f: 2400, dur: 0.1, g: 0.35, low: 180 },
       { f: 1500, dur: 0.16, g: 0.5, low: 110 },
@@ -81,6 +82,8 @@ export class Audio {
       { f: 1200, dur: 0.5, g: 0.8, low: 60 },
       { f: 500, dur: 0.6, g: 0.6, low: 50 },
     ][weaponIdx] || { f: 1500, dur: 0.15, g: 0.4, low: 120 };
+    if (weaponIdx === 0) return this.punch(pos, false);
+    if (weaponIdx === 7) return this.laser(pos);
     const n = this.noiseSrc();
     const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(P.f * 3, t); f.frequency.exponentialRampToValueAtTime(P.f * 0.3, t + P.dur);
     const g = c.createGain(); g.gain.setValueAtTime(P.g * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + P.dur);
@@ -90,6 +93,54 @@ export class Audio {
     o.frequency.setValueAtTime(P.low * 2, t); o.frequency.exponentialRampToValueAtTime(P.low * 0.5, t + P.dur);
     const og = c.createGain(); og.gain.setValueAtTime(P.g * 0.8 * vol, t); og.gain.exponentialRampToValueAtTime(0.001, t + P.dur);
     o.connect(og); og.connect(this.master); o.start(t); o.stop(t + P.dur + 0.05);
+  }
+
+  // coup de poing : souffle + impact sourd (plus fort avec la super force)
+  punch(pos, hit, superP = false) {
+    if (!this.ctx) return;
+    const vol = this.distGain(pos, 10, 80);
+    if (vol < 0.01) return;
+    const c = this.ctx, t = c.currentTime;
+    const n = this.noiseSrc();
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(300, t + 0.15);
+    const g = c.createGain(); g.gain.setValueAtTime(0.25 * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    n.connect(f); f.connect(g); g.connect(this.master); n.start(t, Math.random()); n.stop(t + 0.2);
+    if (hit) {
+      const o = c.createOscillator(); o.frequency.setValueAtTime(superP ? 120 : 180, t); o.frequency.exponentialRampToValueAtTime(40, t + (superP ? 0.5 : 0.15));
+      const og = c.createGain(); og.gain.setValueAtTime((superP ? 1 : 0.5) * vol, t); og.gain.exponentialRampToValueAtTime(0.001, t + (superP ? 0.6 : 0.18));
+      o.connect(og); og.connect(this.master); o.start(t); o.stop(t + 0.7);
+    }
+  }
+  laser(pos) {
+    if (!this.ctx) return;
+    const vol = this.distGain(pos, 12, 150) * 0.12;
+    if (vol < 0.005) return;
+    const c = this.ctx, t = c.currentTime;
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(1400 + Math.random() * 200, t); o.frequency.exponentialRampToValueAtTime(700, t + 0.08);
+    const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    o.connect(g); g.connect(this.master); o.start(t); o.stop(t + 0.1);
+  }
+  whoosh(vol = 0.2) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime;
+    const n = this.noiseSrc();
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 1.5; f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(1500, t + 0.4);
+    const g = c.createGain(); g.gain.setValueAtTime(0.001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.15); g.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+    n.connect(f); f.connect(g); g.connect(this.master); n.start(t, Math.random()); n.stop(t + 0.65);
+  }
+  // vent continu pendant le vol
+  wind() {
+    if (!this.ctx) return null;
+    const c = this.ctx;
+    const n = this.noiseSrc();
+    const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 400;
+    const g = c.createGain(); g.gain.value = 0;
+    n.connect(f); f.connect(g); g.connect(this.master); n.start();
+    return {
+      set(vol, speed) { g.gain.setTargetAtTime(vol, c.currentTime, 0.1); f.frequency.setTargetAtTime(300 + speed * 25, c.currentTime, 0.1); },
+      stop() { try { g.gain.setTargetAtTime(0, c.currentTime, 0.05); n.stop(c.currentTime + 0.3); } catch {} },
+    };
   }
 
   explosion(pos) {

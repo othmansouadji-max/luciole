@@ -1,6 +1,6 @@
 // Salon : état partagé dont le serveur est maître (braquages, argent, police, dégâts, ramassages).
 import { MAX_PLAYERS, NET_RATE, PLAYER_HP, MAX_ARMOR, RESPAWN_DELAY, RECONNECT_GRACE, INTERACT_DIST, PICKUP_DIST, MAX_WANTED, clamp, r2 } from '../shared/constants.js';
-import { WEAPONS, HEADSHOT_MULT, POLICE_CAR_HP } from '../shared/weapons.js';
+import { WEAPONS, WI, HEADSHOT_MULT, POLICE_CAR_HP, SUPER_PUNCH_MULT, SUPER_DMG_TAKEN } from '../shared/weapons.js';
 import { VEHICLES } from '../shared/vehicles.js';
 import { buildMap, lineClear, collideCircle, nearestRoadIndex, WORLD } from '../shared/map.js';
 import { UPGRADES, UPGRADE_MAX, upgradeCost, emptyLevels, sanitizeLevels, maxHp, maxArmor, spawnArmor, dmgMult, evadeMult, regenRate } from '../shared/upgrades.js';
@@ -185,6 +185,7 @@ export class Room {
       case 'pick': this.onPick(p, m); break;
       case 'heist': this.onHeist(p, m); break;
       case 'buy': this.onBuy(p, m.u | 0); break;
+      case 'super': p.super = !!m.on; break;
       case 'jack': this.onJack(p, m.id | 0); break;
       case 'rampd': this.onRamPed(p, m.id | 0, +m.s || 0); break;
       case 'vd': { // dégâts de véhicule transmis au propriétaire (tirs sur une voiture)
@@ -227,15 +228,15 @@ export class Room {
   onFire(p, m) {
     if (!p.alive || this.state !== 'game') return;
     const w = WEAPONS[m.w | 0];
-    if (!w) return;
+    if (!w || (w.secret && !p.super)) return;
     const t = now();
     const last = p.lastFire[w.id] || 0;
     if (t - last < w.rate * 1000 * 0.7) return; // cadence anormale : tir ignoré
     p.lastFire[w.id] = t;
     if (w.projectile) p.lastRocket = t;
     // diffusion visuelle (traçante + son)
-    this.broadcast({ t: 'f', id: p.id, w: m.w | 0, o: m.o, e: m.e, r: w.projectile ? 1 : 0 }, p.id);
-    this.city.scare(p.pos[0], p.pos[2], 35);
+    this.broadcast({ t: 'f', id: p.id, w: m.w | 0, o: m.o, e: m.e, r: w.projectile ? 1 : 0, s: p.super ? 1 : 0 }, p.id);
+    if (!w.melee || p.super) this.city.scare(p.pos[0], p.pos[2], w.melee ? 15 : 35);
     if (!Array.isArray(m.h)) return;
     let pelletsLeft = w.pellets;
     for (const h of m.h.slice(0, 8)) {
@@ -246,11 +247,15 @@ export class Room {
       const tp = this.targetPos(tid);
       if (!tp) continue;
       const d = Math.hypot(tp[0] - p.pos[0], tp[2] - p.pos[2]);
-      if (d > w.range * 1.15 + 12) continue; // hors de portée : refusé
-      let dmg = w.dmg * cnt * (hs ? HEADSHOT_MULT : 1) * dmgMult(p.up);
+      if (d > (w.melee ? 7 : w.range * 1.15 + 12)) continue; // hors de portée : refusé
+      let dmg = w.dmg * cnt * (hs ? HEADSHOT_MULT : 1) * dmgMult(p.up) * (w.melee && p.super ? SUPER_PUNCH_MULT : 1);
+      // recul des coups de poing (énorme avec la super force)
+      const kb = w.melee ? (p.super ? 28 : 3) : 0;
+      const kdx = tp[0] - p.pos[0], kdz = tp[2] - p.pos[2], kl = Math.hypot(kdx, kdz) || 1;
+      const kv = [r2(kdx / kl * kb), r2(kb * (p.super ? 0.45 : 0.2)), r2(kdz / kl * kb)];
       if (tid[0] === 'p') {
         const q = this.players.get(+tid.slice(1));
-        if (q && q !== p) this.damage(q, dmg, p, m.w | 0);
+        if (q && q !== p) { this.damage(q, dmg, p, m.w | 0); if (kb && q.alive) this.send(q, { t: 'kb', v: kv }); }
       } else if (tid[0] === 'c') {
         this.damagePolice(+tid.slice(1), dmg, p);
       } else if (tid[0] === 't') {
@@ -259,7 +264,7 @@ export class Room {
         this.knockPed(+tid.slice(1), p);
       } else if (tid[0] === 'v') {
         const q = this.players.get(+tid.slice(1));
-        if (q) this.send(q, { t: 'vd', a: dmg, by: p.id });
+        if (q) this.send(q, { t: 'vd', a: dmg, by: p.id, push: kb ? kv : undefined });
       }
       if (pelletsLeft <= 0) break;
     }
@@ -278,7 +283,7 @@ export class Room {
     }
     const radius = kind === 'r' ? 8 : 7, base = kind === 'r' ? 140 : 90;
     this.broadcast({ t: 'ex', p: pos.map(r2), k: kind, by: p.id });
-    this.splash(pos, radius, base * (kind === 'r' ? dmgMult(p.up) : 1), kind === 'r' ? p : null, 5);
+    this.splash(pos, radius, base * (kind === 'r' ? dmgMult(p.up) : 1), kind === 'r' ? p : null, WI.rocket);
   }
 
   splash(pos, radius, base, attacker, weapon) {
@@ -334,6 +339,7 @@ export class Room {
   // ---------- santé / dégâts ----------
   damage(q, amount, attacker, weapon) {
     if (!q.alive || amount <= 0) return;
+    if (q.super) amount *= SUPER_DMG_TAKEN;
     let a = amount;
     if (q.armor > 0) { const ab = Math.min(q.armor, a * 0.7); q.armor -= ab; a -= ab; }
     q.hp -= a; q.lastHurt = now();
@@ -461,10 +467,10 @@ export class Room {
           u.shootCd = 1.1 + Math.random() * 0.6;
           const inCar = t.mode === 1 && t.car;
           const hit = Math.random() < (inCar ? 0.35 : 0.42);
-          this.broadcast({ t: 'f', id: -u.id, w: 0, o: [r2(u.x), 1.4, r2(u.z)], e: [r2(tp[0] + (hit ? 0 : (Math.random() - 0.5) * 4)), r2(tp[1] + 1.2), r2(tp[2] + (hit ? 0 : (Math.random() - 0.5) * 4))] });
+          this.broadcast({ t: 'f', id: -u.id, w: WI.pistol, o: [r2(u.x), 1.4, r2(u.z)], e: [r2(tp[0] + (hit ? 0 : (Math.random() - 0.5) * 4)), r2(tp[1] + 1.2), r2(tp[2] + (hit ? 0 : (Math.random() - 0.5) * 4))] });
           if (hit) {
             if (inCar) this.send(t, { t: 'vd', a: 22, by: 0 });
-            else this.damage(t, 7, { name: 'Police', color: '#2c5aa0', id: 0, from: [r2(u.x), r2(u.z)] }, 0);
+            else this.damage(t, 7, { name: 'Police', color: '#2c5aa0', id: 0, from: [r2(u.x), r2(u.z)] }, WI.pistol);
           }
         }
         // être vu par la police remet le compteur d'évasion à zéro
@@ -563,7 +569,7 @@ export class Room {
     if (c.hp <= 0) {
       this.city.removeTraffic(id);
       this.broadcast({ t: 'ex', p: [r2(c.x), 0.8, r2(c.z)], k: 'c', by: 0 });
-      this.splash([c.x, 0.8, c.z], 6, 70, null, 5);
+      this.splash([c.x, 0.8, c.z], 6, 70, null, WI.rocket);
     }
   }
   knockPed(id, attacker) {

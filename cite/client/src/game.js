@@ -1,14 +1,14 @@
 // Boucle de jeu : joueur local, véhicule local, tirs, réseau, caméra, HUD
 import * as THREE from 'three';
 import { buildMap, collideCircle, groundY, CURB, HALF } from '../../shared/map.js';
-import { WEAPONS } from '../../shared/weapons.js';
+import { WEAPONS, WI, SUPER_PUNCH_MULT } from '../../shared/weapons.js';
 import { VEHICLES, CAR_COLORS } from '../../shared/vehicles.js';
 import { NET_RATE, INTERP_DELAY, PICKUP_DIST, INTERACT_DIST, CAR_OCCUPIED, CAR_HORN, CAR_SIREN, CAR_DEAD, clamp, r2 } from '../../shared/constants.js';
 import { buildWorld, createHeistMarker, createPickup, applyTimeOfDay } from './world.js';
 import { createCharacter, createCar, createWeapon, mat } from './models.js';
 import { UPGRADES, emptyLevels, sanitizeLevels, maxHp, speedMult, spreadMult, aimAssist, driveMult, carHpMult, reloadMult } from '../../shared/upgrades.js';
 import { Car } from './vehicle.js';
-import { Remote, PoliceCar, TrafficCar, Ped, rayCar } from './remote.js';
+import { Remote, PoliceCar, TrafficCar, Ped, rayCar, seatRider } from './remote.js';
 import { FX } from './fx.js';
 import { HUD } from './hud.js';
 import { Input } from './input.js';
@@ -71,7 +71,8 @@ export class Game {
     this.yaw = Math.PI; this.camYaw = Math.PI; this.camPitch = -0.15;
     this.alive = true; this.hp = 100; this.armor = 0;
     this.money = 0; this.pending = 0; this.wanted = 0;
-    this.weapon = 0;
+    this.weapon = WI.pistol;
+    this.superOn = false; this.flying = false; this.flyVel = new THREE.Vector3(); this.kbVel = new THREE.Vector3();
     this.ammo = WEAPONS.map(w => w.mag);
     this.reloadT = 0; this.fireCd = 0;
     this.aiming = false;
@@ -178,7 +179,17 @@ export class Game {
       if (m.vid === this.myId) this.die(m.a && m.a !== m.v ? `Mis K.O. par ${m.a}` : 'Vous êtes K.O.');
     });
     n.on('rs', m => this.respawn(m.p));
-    n.on('vd', m => { if (this.car) { this.car.damage(m.a); if (this.driving) this.hud.damageFlash(m.a / 6); } });
+    n.on('vd', m => {
+      if (!this.car) return;
+      this.car.damage(m.a); if (this.driving) this.hud.damageFlash(m.a / 6);
+      if (Array.isArray(m.push)) { this.car.vel.x += m.push[0]; this.car.vel.y += m.push[2]; }
+    });
+    n.on('kb', m => {
+      if (!Array.isArray(m.v) || this.driving || this.passengerOf) return;
+      this.kbVel.set(m.v[0], 0, m.v[2]);
+      if (m.v[1] > 0 && !this.flying) { this.vy = Math.max(this.vy, m.v[1]); this.onGround = false; }
+      this.camShake = Math.max(this.camShake, Math.min(0.8, Math.hypot(m.v[0], m.v[2]) / 30));
+    });
     n.on('pk', m => {
       const k = this.pickups.find(x => x.id === m.id); if (!k) return;
       k.active = !!m.a; k.mesh.visible = k.active;
@@ -269,6 +280,13 @@ export class Game {
 
   onRemoteFire(m) {
     const o = new THREE.Vector3(m.o[0], m.o[1], m.o[2]), e = new THREE.Vector3(m.e[0], m.e[1], m.e[2]);
+    const w = WEAPONS[m.w];
+    if (w && w.melee) {
+      const r = this.remotes.get(m.id); if (r) r.ch.punch();
+      this.audio.punch(o, false, !!m.s);
+      return;
+    }
+    if (w && w.beam) { this.fx.beam(o, e); this.fx.impact(e, '#ff3020'); this.audio.laser(o); return; }
     if (m.r) this.spawnRocket(o, e.clone().sub(o).normalize(), false, e.distanceTo(o));
     else { this.fx.tracer(o, e, m.id < 0 ? '#9fc3ff' : null); this.fx.impact(e); }
     this.audio.shot(m.w, o);
@@ -292,7 +310,7 @@ export class Game {
       const inp = document.getElementById('chatInput');
       inp.onkeydown = ev => {
         ev.stopPropagation();
-        if (ev.key === 'Enter') { const t = inp.value.trim(); if (t) this.net.send({ t: 'c', m: t }); this.closeChat(); }
+        if (ev.key === 'Enter') { const t = inp.value.trim(); if (t.startsWith('/')) this.command(t); else if (t) this.net.send({ t: 'c', m: t }); this.closeChat(); }
         if (ev.key === 'Escape') this.closeChat();
       };
       return;
@@ -300,7 +318,7 @@ export class Game {
     if (k === 'm') { this.openVehicleMenu(); return; }
     if (k === 'u') { this.openUpgrades(); return; }
     if (e.code === 'Tab') { this.scoresOpen = true; this.hud.showScores(true, this.stats, this.myId); }
-    if (e.code === 'KeyQ' && !this.wheelOpen) { this.wheelOpen = true; this.hud.showWheel(true, this.weapon); }
+    if (e.code === 'KeyQ' && !this.wheelOpen) { this.wheelOpen = true; this.hud.showWheel(true, this.weapon, this.superOn); }
   }
   onKeyUp(e) {
     if (e.code === 'Tab') { this.scoresOpen = false; this.hud.showScores(false); }
@@ -321,8 +339,26 @@ export class Game {
   closeUpgrades() { this.upOpen = false; this.hud.showUpgrades(false); this.input.lock(); }
   closeVehicleMenu() { this.vmenuOpen = false; this.hud.showVehicleMenu(false); this.input.lock(); }
 
+  // commandes secrètes du chat
+  command(t) {
+    const c = t.slice(1).toLowerCase().split(/\s+/)[0];
+    if (c === 'superman' || c === 'super') this.setSuper(!this.superOn);
+    else this.hud.note('Commande inconnue');
+  }
+  setSuper(on) {
+    this.superOn = on;
+    this.ch.setSuper(on);
+    this.net.send({ t: 'super', on });
+    if (on) { this.audio.whoosh(0.5); this.hud.note('🦸 Mode Superman — V : voler · 8 : yeux laser · poings surpuissants', true); }
+    else {
+      this.flying = false;
+      if (WEAPONS[this.weapon].secret) this.selectWeapon(WI.fists);
+      this.hud.note('Mode Superman désactivé');
+    }
+  }
+
   selectWeapon(i) {
-    if (i === this.weapon || !WEAPONS[i]) return;
+    if (i === this.weapon || !WEAPONS[i] || (WEAPONS[i].secret && !this.superOn)) return;
     this.weapon = i; this.reloadT = 0; this.fireCd = 0.25;
     this.audio.click();
   }
@@ -364,6 +400,7 @@ export class Game {
     this.audio.init();
   }
   exitCar(silent) {
+    this.justExited = true;
     if (!this.car) { this.driving = false; return; }
     this.driving = false; this.car.occupied = false; this.car.horn = false;
     // descendre à gauche du véhicule
@@ -389,6 +426,7 @@ export class Game {
     this.hud.note(`Passager de ${r.name} — F pour descendre, tir libre`);
   }
   exitPassenger() {
+    this.justExited = true;
     const r = this.remotes.get(this.passengerOf);
     this.passengerOf = 0;
     if (r && r.car) {
@@ -402,7 +440,7 @@ export class Game {
   // ---------------- vie / mort ----------------
   die(msg) {
     if (!this.alive) return;
-    this.alive = false;
+    this.alive = false; this.flying = false;
     if (this.driving) this.exitCar();
     if (this.passengerOf) this.exitPassenger();
     this.hud.showDeath(true, msg + ' — réapparition à l\'hôpital…');
@@ -411,7 +449,7 @@ export class Game {
   respawn(p) {
     this.alive = true; this.hp = this.maxHp;
     this.pos.set(p[0], p[1], p[2]); this.vy = 0;
-    this.ammo = WEAPONS.map(w => w.mag); this.reloadT = 0;
+    this.ammo = WEAPONS.map(w => w.mag); this.reloadT = 0; this.kbVel.set(0, 0, 0);
     this.hud.showDeath(false);
     this.hud.setHealth(this.maxHp, 0, this.maxHp, this.maxArmor);
   }
@@ -457,10 +495,13 @@ export class Game {
   fire() {
     const w = WEAPONS[this.weapon];
     if (this.reloadT > 0 || this.fireCd > 0) return;
-    if (this.ammo[this.weapon] <= 0) { this.startReload(); return; }
-    this.ammo[this.weapon]--;
+    if (w.secret && !this.superOn) return;
+    if (w.melee) { if (!this.driving && !this.passengerOf) this.punch(w); return; }
+    if (w.mag && this.ammo[this.weapon] <= 0) { this.startReload(); return; }
+    if (w.mag) this.ammo[this.weapon]--;
     this.fireCd = w.rate;
-    const muzzle = this.muzzlePos();
+    let muzzle = this.muzzlePos();
+    if (w.beam && !this.driving && !this.passengerOf) { this.ch.root.updateMatrixWorld(true); muzzle = this.ch.eyesWorld(new THREE.Vector3()); }
     const camPos = this.camera.position.clone();
     const minD = this.driving || this.passengerOf ? this.camDist * 0.7 : Math.max(0, this.camDist - 0.6);
     const hits = new Map();
@@ -479,9 +520,10 @@ export class Game {
       const end = h ? h.p : camPos.clone().addScaledVector(dir, w.range);
       if (!firstEnd) firstEnd = end;
       if (w.projectile) break;
-      if (i < 4) this.fx.tracer(muzzle, end);
+      if (w.beam) this.fx.beam(muzzle, end);
+      else if (i < 4) this.fx.tracer(muzzle, end);
       if (h) {
-        this.fx.impact(h.p, h.target && h.target[0] === 'p' ? '#ff4d4d' : '#d8d8d8');
+        this.fx.impact(h.p, w.beam ? '#ff3020' : h.target && h.target[0] === 'p' ? '#ff4d4d' : '#d8d8d8');
         if (h.target && h.target !== 'own' && !this.lastHitPoint) this.lastHitPoint = { p: h.p.clone(), hs: !!h.hs };
         if (h.target === 'own') this.car.damage(w.dmg);
         else if (h.target) {
@@ -496,12 +538,55 @@ export class Game {
     this.net.send(msg);
     if (w.projectile) this.spawnRocket(muzzle, firstEnd.clone().sub(muzzle).normalize(), true, w.range);
     this.audio.shot(this.weapon);
-    this.camPitch += w.id === 'sniper' ? 0.04 : w.id === 'shotgun' ? 0.05 : w.id === 'rocket' ? 0.06 : 0.012;
-    this.camYaw += (Math.random() - 0.5) * 0.01;
-    if (this.ammo[this.weapon] <= 0) this.startReload();
+    if (!w.beam) {
+      this.camPitch += w.id === 'sniper' ? 0.04 : w.id === 'shotgun' ? 0.05 : w.id === 'rocket' ? 0.06 : 0.012;
+      this.camYaw += (Math.random() - 0.5) * 0.01;
+    }
+    if (w.mag && this.ammo[this.weapon] <= 0) this.startReload();
   }
+
+  // coup de poing : vise la cible la plus proche devant le personnage
+  punch(w) {
+    this.fireCd = w.rate * (this.superOn ? 0.8 : 1);
+    this.yaw = this.camYaw;
+    this.ch.punch();
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const range = w.range + (this.superOn ? 0.8 : 0);
+    let best = null;
+    const test = (id, x, y, z, r = 0) => {
+      const dx = x - this.pos.x, dz = z - this.pos.z, d = Math.hypot(dx, dz);
+      const reach = d - r;
+      if (reach > range || Math.abs(y - this.pos.y) > 2.5) return;
+      if (d > 0.3 && (dx * fx + dz * fz) / d < 0.45 && reach > 0.6) return; // pas devant
+      if (!best || reach < best.reach) best = { id, reach, p: new THREE.Vector3(x, y + 1.2, z) };
+    };
+    for (const r of this.remotes.values()) {
+      if (r.alive && r.mode === 0) test('p' + r.id, r.pos.x, r.pos.y, r.pos.z, 0.35);
+      if (r.car && !(r.car.flags & CAR_DEAD)) test('v' + r.id, r.car.pos.x, r.car.pos.y, r.car.pos.z, r.car.def.wid / 2 + 0.2);
+    }
+    for (const q of this.peds.values()) if (q.state !== 2 && q.ch.root.visible) test('n' + q.id, q.pos.x, q.pos.y, q.pos.z, 0.35);
+    for (const c of this.traffic.values()) test('t' + c.id, c.pos.x, 0, c.pos.z, c.def.wid / 2 + 0.2);
+    for (const c of this.police.values()) test('c' + c.id, c.pos.x, 0, c.pos.z, POLICE_DEF.wid / 2 + 0.2);
+    if (this.car && !this.car.dead) test('own', this.car.pos.x, this.car.pos.y, this.car.pos.z, this.car.def.wid / 2 + 0.2);
+    const o = this.pos.clone().setY(this.pos.y + 1.3);
+    const e = best ? best.p : o.clone().add(new THREE.Vector3(fx * range, 0, fz * range));
+    const msg = { t: 'f', w: this.weapon, o: [r2(o.x), r2(o.y), r2(o.z)], e: [r2(e.x), r2(e.y), r2(e.z)] };
+    this.lastHitPoint = null;
+    if (best) {
+      if (best.id === 'own') {
+        this.car.damage(w.dmg * (this.superOn ? SUPER_PUNCH_MULT : 1));
+        if (this.superOn) { this.car.vel.x += fx * 25; this.car.vel.y += fz * 25; }
+      } else { msg.h = [[best.id, 1, 0]]; this.lastHitPoint = { p: best.p.clone(), hs: false }; }
+      this.fx.impact(best.p, this.superOn ? '#ffd60a' : '#f1c27d');
+      if (this.superOn) { this.camShake = Math.max(this.camShake, 0.35); this.fx.smoke(best.p); }
+    }
+    this.net.send(msg);
+    this.audio.punch(null, !!best, this.superOn);
+  }
+
   startReload() {
     const w = WEAPONS[this.weapon];
+    if (!w.mag) return;
     if (this.reloadT > 0 || this.ammo[this.weapon] >= w.mag) return;
     this.reloadT = w.reload * reloadMult(this.up); this.reloadW = this.weapon;
     this.audio.reload();
@@ -518,7 +603,7 @@ export class Game {
   }
 
   updateRockets(dt) {
-    const sp = WEAPONS[5].speed;
+    const sp = WEAPONS[WI.rocket].speed;
     for (let i = this.rockets.length - 1; i >= 0; i--) {
       const r = this.rockets[i];
       const step = sp * dt;
@@ -584,8 +669,16 @@ export class Game {
       if (inp.mouse.dx || inp.mouse.dy) this.lastCamInput = time;
     }
     if (active && !this.wheelOpen) {
-      for (let i = 0; i < 6; i++) if (inp.hit('Digit' + (i + 1), 'Numpad' + (i + 1))) this.selectWeapon(i);
-      if (inp.mouse.wheel) this.selectWeapon((this.weapon + inp.mouse.wheel + WEAPONS.length) % WEAPONS.length);
+      for (let i = 0; i < WEAPONS.length; i++) if (inp.hit('Digit' + (i + 1), 'Numpad' + (i + 1))) this.selectWeapon(i);
+      if (inp.mouse.wheel) {
+        const L = WEAPONS.map((_, i) => i).filter(i => !WEAPONS[i].secret || this.superOn);
+        const n = L.indexOf(this.weapon);
+        this.selectWeapon(L[((n < 0 ? 0 : n) + inp.mouse.wheel + L.length) % L.length]);
+      }
+      if (this.superOn && inp.hit('v') && !this.driving && !this.passengerOf && this.alive) {
+        this.flying = !this.flying;
+        if (this.flying) { this.flyVel.set(0, 6, 0); this.audio.whoosh(0.6); }
+      }
       if (inp.hit('r')) this.startReload();
     }
 
@@ -608,16 +701,18 @@ export class Game {
       else passengerCar = r.car;
     }
 
+    this.justExited = false;
     if (this.alive) {
       if (this.driving && this.car) this.updateDriving(dt, active, time);
       else if (passengerCar) {
         const c = passengerCar;
         this.pos.set(c.pos.x - Math.cos(c.yaw) * 0.45, c.pos.y + 0.3, c.pos.z + Math.sin(c.yaw) * 0.45);
         if (interact) this.exitPassenger();
-      } else this.updateOnFoot(dt, active);
+      } else if (this.flying) this.updateFlying(dt, active);
+      else this.updateOnFoot(dt, active);
 
-      // interactions à pied
-      if (!this.driving && !this.passengerOf) {
+      // interactions à pied (pas la frame où l'on vient de descendre : sinon on remonte aussitôt)
+      if (!this.driving && !this.passengerOf && !this.justExited && !this.flying) {
         const near = this.findInteraction();
         if (near) {
           prompt = near.prompt;
@@ -655,7 +750,7 @@ export class Game {
     const onBike = this.driving && this.car && this.car.def.bike;
     this.ch.root.visible = !inCar || onBike;
     this.ch.setWeapon(inCar ? -1 : this.weapon);
-    if (onBike) { this.ch.root.position.copy(this.car.pos).y += 0.3; this.ch.root.rotation.y = this.car.yaw; this.ch.setSitting(); }
+    if (onBike) seatRider(this.ch, this.car.model);
     else if (!inCar) {
       this.ch.root.position.copy(this.pos);
       this.ch.root.rotation.y = this.yaw;
@@ -704,13 +799,18 @@ export class Game {
     const inp = this.input;
     const f = active ? inp.fwd : 0, s = active ? inp.side : 0;
     const sprint = active && inp.down('ShiftLeft', 'ShiftRight') && !this.aiming;
-    const speed = (this.aiming ? 3.2 : sprint ? 8.2 : 4.8) * speedMult(this.up);
+    const speed = (this.aiming ? 3.2 : sprint ? 8.2 : 4.8) * speedMult(this.up) * (this.superOn && !this.aiming ? 2.2 : 1);
     const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw);
     const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw);
     let mx = fx * f + rx * s, mz = fz * f + rz * s;
     const ml = Math.hypot(mx, mz);
     if (ml > 0) { mx /= ml; mz /= ml; }
     this.pos.x += mx * speed * dt; this.pos.z += mz * speed * dt;
+    // recul (coup reçu)
+    if (this.kbVel.lengthSq() > 0.01) {
+      this.pos.addScaledVector(this.kbVel, dt);
+      this.kbVel.multiplyScalar(Math.exp(-(this.onGround ? 5 : 1.5) * dt));
+    }
     // orientation
     const shooting = this.aiming || this.fireCd > 0;
     if (shooting) this.yaw = this.camYaw;
@@ -720,8 +820,8 @@ export class Game {
       this.yaw += d * Math.min(1, dt * 12);
     }
     // saut / gravité
-    const gy = groundY(this.map, this.pos.x, this.pos.z);
-    if (active && inp.hit('Space') && this.onGround) { this.vy = 6.5 * Math.sqrt(speedMult(this.up)); this.onGround = false; }
+    const gy = this.surfaceY(this.pos.x, this.pos.z, this.pos.y);
+    if (active && inp.hit('Space') && this.onGround) { this.vy = this.superOn ? 18 : 6.5 * Math.sqrt(speedMult(this.up)); this.onGround = false; }
     this.vy -= 20 * dt;
     this.pos.y += this.vy * dt;
     if (this.pos.y <= gy) { this.pos.y = gy; this.vy = 0; this.onGround = true; }
@@ -734,7 +834,53 @@ export class Game {
       if (d < min && d > 0.001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
     }
     this.pos.x = p.x; this.pos.z = p.z;
-    this.anim = !this.onGround ? 3 : ml > 0 ? (sprint ? 2 : 1) : 0;
+    this.anim = !this.onGround ? 3 : ml > 0 ? (sprint || this.superOn ? 2 : 1) : 0;
+  }
+
+  // hauteur du sol sous (x, z) : rue, trottoir ou toit d'un bâtiment déjà sous les pieds
+  surfaceY(x, z, y) {
+    let g = groundY(this.map, x, z);
+    for (const o of this.map.obstacles) {
+      if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1) { const top = o.h + CURB; if (top <= y + 0.6 && top > g) g = top; }
+    }
+    return g;
+  }
+
+  // vol (mode Superman) : déplacement relatif à la caméra, Espace monter, C descendre, Maj turbo
+  updateFlying(dt, active) {
+    const inp = this.input;
+    const f = active ? inp.fwd : 0, s = active ? inp.side : 0;
+    const v = active ? (inp.down('Space') ? 1 : 0) - (inp.down('KeyC') ? 1 : 0) : 0;
+    const boost = active && inp.down('ShiftLeft', 'ShiftRight');
+    const right = new THREE.Vector3(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
+    const target = new THREE.Vector3().addScaledVector(this.camDir, f).addScaledVector(right, s);
+    target.y += v;
+    if (target.lengthSq() > 1) target.normalize();
+    target.multiplyScalar(boost ? 65 : 22);
+    this.flyVel.lerp(target, Math.min(1, dt * (boost ? 2 : 3.5)));
+    this.flyVel.addScaledVector(this.kbVel, 1); this.kbVel.set(0, 0, 0);
+    this.pos.addScaledVector(this.flyVel, dt);
+    // collisions (bâtiments plus hauts que soi), sol et plafond
+    const p = { x: this.pos.x, z: this.pos.z };
+    collideCircle(this.map, p, 0.5, this.pos.y);
+    this.pos.x = clamp(p.x, -HALF - 90, HALF + 90); this.pos.z = clamp(p.z, -HALF - 90, HALF + 90);
+    const gy = this.surfaceY(this.pos.x, this.pos.z, this.pos.y);
+    if (this.pos.y < gy) {
+      this.pos.y = gy;
+      if (this.flyVel.y < -3 && v < 0) { this.flying = false; this.onGround = true; this.vy = 0; this.anim = 0; return; } // atterrissage
+      this.flyVel.y = Math.max(0, this.flyVel.y);
+    }
+    if (this.pos.y > 180) { this.pos.y = 180; this.flyVel.y = Math.min(0, this.flyVel.y); }
+    this.vy = 0; this.onGround = false;
+    const hs = Math.hypot(this.flyVel.x, this.flyVel.z);
+    if (this.aiming || this.fireCd > 0) this.yaw = this.camYaw;
+    else if (hs > 2) {
+      const ty = Math.atan2(this.flyVel.x, this.flyVel.z);
+      let d = ty - this.yaw; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+      this.yaw += d * Math.min(1, dt * 8);
+    }
+    this.anim = hs > 6 && !this.aiming ? 5 : 6;
+    this.flySpeed = this.flyVel.length();
   }
 
   updateDriving(dt, active, time) {
@@ -882,6 +1028,8 @@ export class Game {
 
   updateAudio(dt) {
     if (!this.audio.ok) return;
+    if (this.flying && this.alive) { if (!this.windS) this.windS = this.audio.wind(); this.windS && this.windS.set(Math.min(0.35, 0.05 + (this.flySpeed || 0) / 200), this.flySpeed || 0); }
+    else if (this.windS) { this.windS.stop(); this.windS = null; }
     const car = this.car;
     if (this.driving && car && !car.dead) {
       if (!this.engine) this.engine = this.audio.engine();
@@ -1011,7 +1159,7 @@ export class Game {
   sendState() {
     const p = this.pos;
     const mode = this.driving && this.car ? 1 : this.passengerOf ? 2 : 0;
-    const anim = (this.anim & 7) | (this.aiming || this.fireCd > 0 ? 8 : 0);
+    const anim = (this.anim & 7) | (this.aiming || this.fireCd > 0 ? 8 : 0) | (this.superOn ? 16 : 0);
     const m = { t: 'u', p: [r2(p.x), r2(p.y), r2(p.z), r2(this.yaw), r2(this.camPitch), anim, this.weapon, mode] };
     const c = this.car;
     if (c) {
@@ -1029,7 +1177,7 @@ export class Game {
     this.input.unlock();
     for (const r of this.remotes.values()) r.dispose();
     if (this.screech) this.screech.stop();
-    [this.engine, this.hornS, this.sirenS, this.policeSiren].forEach(s => s && s.stop());
+    [this.engine, this.hornS, this.sirenS, this.policeSiren, this.windS].forEach(s => s && s.stop());
     this.renderer.dispose();
     this.renderer.domElement.remove();
     this.hud.show(false);

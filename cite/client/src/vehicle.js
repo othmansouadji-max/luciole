@@ -64,16 +64,18 @@ export class Car {
     fwd = Math.max(-d.maxSpeed * 0.35, Math.min(d.maxSpeed * 1.05, fwd));
 
     // adhérence latérale (frein à main = dérapage)
-    const grip = ctrl.handbrake ? d.grip * 0.18 : d.grip;
+    const grip = ctrl.handbrake ? d.grip * (d.bike ? 0.6 : 0.18) : d.grip;
     lat *= Math.exp(-grip * dt);
 
     // direction
-    const speedF = 1 / (1 + Math.abs(fwd) / 22);
+    // moto : direction plus douce, empattement effectif plus long et vitesse de rotation limitée
+    const speedF = 1 / (1 + Math.abs(fwd) / (d.bike ? 11 : 22));
     const target = ctrl.steer * d.steer * speedF;
-    this.steer += (target - this.steer) * Math.min(1, dt * 8);
-    const wb = d.len * 0.62;
+    this.steer += (target - this.steer) * Math.min(1, dt * (d.bike ? 4.5 : 8));
+    const wb = d.bike ? 2.6 : d.len * 0.62;
     let yr = fwd * Math.tan(this.steer) / wb;
-    if (ctrl.handbrake && Math.abs(fwd) > 4) yr *= 1.45;
+    if (ctrl.handbrake && Math.abs(fwd) > 4 && !d.bike) yr *= 1.45;
+    if (d.bike) yr = Math.max(-2.1, Math.min(2.1, yr));
     this.yawRate = yr;
     this.yaw += yr * dt;
 
@@ -140,7 +142,8 @@ export class Car {
     this.model.position.copy(this.pos);
     this.model.rotation.y = this.yaw;
     if (this.def.bike) {
-      const lean = -this.steer * Math.min(1, Math.abs(this.speed) / 15) * 1.2;
+      // inclinaison réaliste : dépend de l'accélération latérale (vitesse × rotation)
+      const lean = Math.max(-0.75, Math.min(0.75, -Math.atan(this.speed * this.yawRate / 9.81)));
       this.lean += (lean - this.lean) * Math.min(1, dt * 6);
       this.model.rotation.z = this.lean;
     } else if (this.model.userData.body) {

@@ -37,7 +37,7 @@ Développement : `npm run serve` dans un terminal, `npm run dev` dans un autre (
 | Maj / Espace | Sprint / saut (à pied), frein à main (en voiture) |
 | E | Monter/descendre de sa voiture, voler une voiture de la circulation, prendre une voiture au garage, lancer un braquage |
 | F | Monter en passager dans la voiture d'un ami |
-| 1-6, molette, maintenir Q (A en AZERTY) | Armes / roue des armes |
+| 1-7, molette, maintenir Q (A en AZERTY) | Armes (1 = poings) / roue des armes |
 | M | Menu véhicules (type + couleur) |
 | U | Améliorations du personnage |
 | H / G | Klaxon / sirène (voiture de patrouille) |
@@ -45,7 +45,7 @@ Développement : `npm run serve` dans un terminal, `npm run dev` dans un autre (
 
 ## Contenu
 
-- 6 armes débloquées (pistolet, mitraillette, fusil d'assaut, fusil à pompe, sniper, lance-roquettes), munitions infinies avec recharge automatique.
+- Combat à mains nues (poings, touche 1) + 6 armes débloquées (pistolet, mitraillette, fusil d'assaut, fusil à pompe, sniper, lance-roquettes), munitions infinies avec recharge automatique.
 - 8 véhicules débloqués (citadine, sportive, supercar, muscle car, SUV, utilitaire, patrouille, moto) + garage de départ.
 - Braquages (3 supérettes, bijouterie, banque) : restez dans la zone, puis semez la police pour encaisser le butin. Mourir avec la police aux trousses fait perdre la moitié du butin.
 - Police gérée par le serveur (1 voiture par étoile, poursuite, tirs). Toucher la police augmente le niveau de recherche.
