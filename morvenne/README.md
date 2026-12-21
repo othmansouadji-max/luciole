@@ -20,6 +20,22 @@ npm run dev
 npm run build
 ```
 
+## Multijoueur en ligne (coopération, 2 à 4 joueurs)
+
+Menu → **Multijoueur en ligne** :
+- **Créer un salon** : un code de 5 lettres s'affiche, donnez-le à vos amis, puis **Lancer la partie** (on peut lancer seul et être rejoint en cours de route).
+- **Rejoindre** : entrez le code. Au-delà de 4 joueurs, le salon refuse l'entrée.
+
+Fonctionnement : connexion directe entre navigateurs (WebRTC, bibliothèque PeerJS). Aucun serveur à héberger : seule la mise en relation passe par le service public gratuit de PeerJS, donc **internet est requis**. L'hôte fait tourner l'IA de la Veilleuse ; s'il quitte, la partie s'arrête pour tous.
+
+- Partagé : clés, notes, documents, objets ramassés, portes, énigmes, feux allumés, fin de partie.
+- Propre à chacun : huile de la lanterne, endurance, point de réapparition (dernier feu utilisé).
+- La Veilleuse poursuit le joueur qu'elle voit ; une seule personne par cachette.
+- Le monde ne s'arrête pas pendant une pause ou une lecture, mais la Veilleuse ignore le joueur absent.
+- La partie en ligne n'écrase pas la sauvegarde solo.
+- Ne fonctionne pas dans l'aperçu claude.ai (WebRTC bloqué) : utilisez GitHub Pages ou le fichier `dist/index.html` ouvert dans Chrome/Firefox/Edge.
+- Test local sans internet : `npx peerjs --port 9000 -H 127.0.0.1` (paquet `peer`), puis ouvrir le jeu avec `?peerhost=127.0.0.1:9000`.
+
 ## Commandes
 
 | Action | Touche |
@@ -53,4 +69,6 @@ Toutes les touches sont réaffectables dans Options. S'accroupir fonctionne en b
 | `audio.js` | Sons 100 % Web Audio : drone, tension, poursuite, cœur, souffle, murmures, boîte à musique |
 | `post.js` | Post-traitement : grain, vignettage, distorsion liée à la peur, fondu |
 | `ui.js` | HUD, journal, lecteur de documents, coffre, choix, menus |
+| `net.js` | Salon multijoueur PeerJS : création, code, connexion, limite de 4 |
+| `coop.js` | Coopération : avatars des autres joueurs, synchronisation de l'état, Veilleuse pilotée par l'hôte |
 | `save.js`, `config.js` | Sauvegarde localStorage, réglages, difficultés |

@@ -85,6 +85,11 @@
   #endStats { color: var(--gold); margin: 14px 0; }
   #letter { display: none; margin: 18px auto; text-align: left; }
   #resume { cursor: pointer; }
+  .field { background: #0d0b09; color: var(--ink); border: 1px solid #4a3a2a; padding: 8px 12px; font: inherit; font-size: 17px; width: 200px; }
+  .field.code { width: 120px; text-transform: uppercase; letter-spacing: 0.3em; text-align: center; }
+  #mpCodeShow { font-size: 46px; letter-spacing: 0.35em; color: var(--gold); margin: 6px 0 10px; font-family: monospace; }
+  #mpList { margin: 14px auto; line-height: 1.9; min-height: 40px; }
+  #mpStatus { min-height: 22px; margin: 8px 0; color: #c8a070; }
   #loading { position: fixed; inset: 0; background: #000; display: flex; align-items: center; justify-content: center; z-index: 50; color: var(--dim); font-style: italic; }
 </style>
 </head>
@@ -98,6 +103,7 @@
   <div class="sub">Automne 1923 — une berceuse inachevée</div>
   <button id="bNew">Nouvelle partie</button>
   <button id="bContinue">Continuer</button>
+  <button id="bMulti">Multijoueur en ligne</button>
   <div class="row seg" id="diffRow" style="margin:10px 0">
     <button data-d="facile">Facile</button><button data-d="normal">Normal</button><button data-d="cauchemar">Cauchemar</button>
   </div>
@@ -105,6 +111,29 @@
   <button id="bOptions" style="margin-top:14px">Options</button>
   <button id="bControls">Commandes</button>
   <div class="hint" style="margin-top:26px">Casque recommandé. Une partie dure environ 25 minutes.</div>
+</div>
+
+<!-- Multijoueur -->
+<div id="mp" class="screen dark">
+  <div class="panel" style="text-align:center">
+    <h2>Multijoueur — coopération (2 à 4)</h2>
+    <div id="mpSetup">
+      <div class="opt"><span>Votre nom</span><input id="mpName" maxlength="16" class="field"></div>
+      <button id="mpHost">Créer un salon</button>
+      <div class="hint" style="margin:14px 0 6px">— ou rejoindre celui d'un ami —</div>
+      <div class="row"><input id="mpCode" maxlength="5" placeholder="CODE" class="field code"><button id="mpJoin" style="min-width:160px">Rejoindre</button></div>
+    </div>
+    <div id="mpLobby" style="display:none">
+      <div class="hint">Code du salon, à donner à vos amis :</div>
+      <div id="mpCodeShow"></div>
+      <button id="mpCopy" style="min-width:160px">Copier le code</button>
+      <div id="mpList"></div>
+      <button id="mpStart">Lancer la partie</button>
+    </div>
+    <div id="mpStatus" class="hint"></div>
+    <button id="mpBack" style="min-width:160px">Retour</button>
+    <div class="hint" style="margin-top:14px;font-size:13px">Connexion directe entre navigateurs (WebRTC), internet requis. La partie en ligne n'est pas sauvegardée.<br>Les découvertes (clés, notes, documents, énigmes, portes) sont partagées. Le monde ne s'arrête pas quand vous lisez ou faites une pause, mais elle ne vous voit pas pendant ce temps.</div>
+  </div>
 </div>
 
 <!-- Options -->
