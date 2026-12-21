@@ -3,6 +3,8 @@ import { MAX_PLAYERS, NET_RATE, PLAYER_HP, MAX_ARMOR, RESPAWN_DELAY, RECONNECT_G
 import { WEAPONS, HEADSHOT_MULT, POLICE_CAR_HP } from '../shared/weapons.js';
 import { VEHICLES } from '../shared/vehicles.js';
 import { buildMap, lineClear, collideCircle, nearestRoadIndex, WORLD } from '../shared/map.js';
+import { UPGRADES, UPGRADE_MAX, upgradeCost, emptyLevels, sanitizeLevels, maxHp, maxArmor, spawnArmor, dmgMult, evadeMult, regenRate } from '../shared/upgrades.js';
+import { City, TRAFFIC_HP } from './city.js';
 
 const MAP = buildMap();
 const DT = 1 / NET_RATE;
@@ -22,6 +24,7 @@ export class Room {
     this.pickups = MAP.pickups.map(p => ({ ...p, active: true, respawnAt: 0 }));
     this.heists = MAP.heists.map(h => ({ ...h, active: false, progress: 0, readyAt: 0, participants: new Set(), emptyT: 0 }));
     this.tickN = 0;
+    this.city = new City(MAP);
     this.timer = setInterval(() => this.tick(), 1000 / NET_RATE);
   }
 
@@ -35,14 +38,20 @@ export class Room {
       connected: !!ws, discAt: ws ? 0 : now(), host: false,
       pos: [spawn[0], 0.2, spawn[1]], st: null, car: null, mode: 0,
       hp: PLAYER_HP, armor: 0, alive: true, respawnAt: 0,
-      money: 0, pending: 0, kills: 0, deaths: 0, wanted: 0, unseenT: 0, heat: 0,
+      money: 0, pending: 0, kills: 0, deaths: 0, wanted: 0, unseenT: 0, heat: 0, earned: 0, up: emptyLevels(), lastHurt: 0,
       lastFire: {}, lastRocket: 0, lastMsg: 0, msgCount: 0,
     };
   }
 
-  addPlayer(ws, name, color) {
+  addPlayer(ws, name, color, profile) {
     if (this.players.size >= MAX_PLAYERS) return null;
     const p = this.makePlayer(this.nextId++, ws, name, color);
+    // progression sauvegardée sur l'appareil du joueur (partie entre amis : on lui fait confiance)
+    if (profile && typeof profile === 'object') {
+      p.money = clamp(Math.floor(+profile.money || 0), 0, 1e7);
+      p.up = sanitizeLevels(profile.up);
+      p.hp = maxHp(p.up); p.armor = spawnArmor(p.up);
+    }
     p.host = this.players.size === 0;
     this.players.set(p.id, p);
     this.sendJoined(p);
@@ -57,9 +66,10 @@ export class Room {
     this.state = state === 'game' ? 'game' : 'lobby';
     let max = 0;
     for (const r of rows) {
-      const [id, name, color, money, pending, kills, deaths, wanted, hp, armor, alive] = r;
+      const [id, name, color, money, pending, kills, deaths, wanted, hp, armor, alive, , , earned, up] = r;
       const p = this.makePlayer(id, null, name, color);
-      Object.assign(p, { money, pending, kills, deaths, wanted, hp: hp > 0 ? hp : PLAYER_HP, armor, migrated: true, host: id === selfId });
+      Object.assign(p, { money, pending, kills, deaths, wanted, armor, earned: earned | 0, up: sanitizeLevels(up), migrated: true, host: id === selfId });
+      p.hp = hp > 0 ? hp : maxHp(p.up);
       if (!alive) { p.alive = false; p.hp = 0; p.wanted = 0; p.respawnAt = now() + 2000; }
       this.players.set(id, p);
       max = Math.max(max, id);
@@ -145,7 +155,7 @@ export class Room {
     });
   }
   statsPayload() {
-    return [...this.players.values()].map(p => [p.id, p.name, p.color, p.money, p.pending, p.kills, p.deaths, p.wanted, Math.round(p.hp), Math.round(p.armor), p.alive ? 1 : 0, p.host ? 1 : 0, p.connected ? 1 : 0]);
+    return [...this.players.values()].map(p => [p.id, p.name, p.color, p.money, p.pending, p.kills, p.deaths, p.wanted, Math.round(p.hp), Math.round(p.armor), p.alive ? 1 : 0, p.host ? 1 : 0, p.connected ? 1 : 0, p.earned, p.up, maxHp(p.up), maxArmor(p.up)]);
   }
 
   // ---------- messages ----------
@@ -174,6 +184,9 @@ export class Room {
       case 'ram': this.onRam(p, m); break;
       case 'pick': this.onPick(p, m); break;
       case 'heist': this.onHeist(p, m); break;
+      case 'buy': this.onBuy(p, m.u | 0); break;
+      case 'jack': this.onJack(p, m.id | 0); break;
+      case 'rampd': this.onRamPed(p, m.id | 0, +m.s || 0); break;
       case 'vd': { // dégâts de véhicule transmis au propriétaire (tirs sur une voiture)
         const o = this.players.get(m.o);
         if (o && o.car) this.send(o, { t: 'vd', a: clamp(+m.a || 0, 0, 400), by: p.id });
@@ -206,6 +219,8 @@ export class Room {
     if (k === 'p') { const q = this.players.get(n); return q && q.alive ? q.pos : null; }
     if (k === 'c') { const u = this.police.find(u => u.id === n); return u ? [u.x, 1, u.z] : null; }
     if (k === 'v') { const q = this.players.get(n); return q && q.car ? [q.car[2], q.car[3], q.car[4]] : null; }
+    if (k === 't') { const c = this.city.traffic.find(c => c.id === n); return c ? [c.x, 1, c.z] : null; }
+    if (k === 'n') { const q = this.city.peds.find(q => q.id === n); return q && q.state !== 2 ? [q.x, 1, q.z] : null; }
     return null;
   }
 
@@ -220,6 +235,7 @@ export class Room {
     if (w.projectile) p.lastRocket = t;
     // diffusion visuelle (traçante + son)
     this.broadcast({ t: 'f', id: p.id, w: m.w | 0, o: m.o, e: m.e, r: w.projectile ? 1 : 0 }, p.id);
+    this.city.scare(p.pos[0], p.pos[2], 35);
     if (!Array.isArray(m.h)) return;
     let pelletsLeft = w.pellets;
     for (const h of m.h.slice(0, 8)) {
@@ -231,12 +247,16 @@ export class Room {
       if (!tp) continue;
       const d = Math.hypot(tp[0] - p.pos[0], tp[2] - p.pos[2]);
       if (d > w.range * 1.15 + 12) continue; // hors de portée : refusé
-      let dmg = w.dmg * cnt * (hs ? HEADSHOT_MULT : 1);
+      let dmg = w.dmg * cnt * (hs ? HEADSHOT_MULT : 1) * dmgMult(p.up);
       if (tid[0] === 'p') {
         const q = this.players.get(+tid.slice(1));
         if (q && q !== p) this.damage(q, dmg, p, m.w | 0);
       } else if (tid[0] === 'c') {
         this.damagePolice(+tid.slice(1), dmg, p);
+      } else if (tid[0] === 't') {
+        this.damageTraffic(+tid.slice(1), dmg, p);
+      } else if (tid[0] === 'n') {
+        this.knockPed(+tid.slice(1), p);
       } else if (tid[0] === 'v') {
         const q = this.players.get(+tid.slice(1));
         if (q) this.send(q, { t: 'vd', a: dmg, by: p.id });
@@ -258,7 +278,7 @@ export class Room {
     }
     const radius = kind === 'r' ? 8 : 7, base = kind === 'r' ? 140 : 90;
     this.broadcast({ t: 'ex', p: pos.map(r2), k: kind, by: p.id });
-    this.splash(pos, radius, base, kind === 'r' ? p : null, 5);
+    this.splash(pos, radius, base * (kind === 'r' ? dmgMult(p.up) : 1), kind === 'r' ? p : null, 5);
   }
 
   splash(pos, radius, base, attacker, weapon) {
@@ -271,6 +291,12 @@ export class Room {
       const d = Math.hypot(u.x - pos[0], u.z - pos[2]);
       if (d < radius) this.damagePolice(u.id, base * 1.4 * (1 - d / radius), attacker);
     }
+    for (const c of [...this.city.traffic]) {
+      const d = Math.hypot(c.x - pos[0], c.z - pos[2]);
+      if (d < radius) this.damageTraffic(c.id, base * 1.5 * (1 - d / radius), attacker);
+    }
+    for (const q of this.city.peds) if (q.state !== 2 && Math.hypot(q.x - pos[0], q.z - pos[2]) < radius) this.knockPed(q.id, attacker);
+    this.city.scare(pos[0], pos[2], 50);
   }
 
   onRam(p, m) {
@@ -279,16 +305,16 @@ export class Room {
     const s = clamp(+m.s || 0, 0, 80);
     if (s < 7) return;
     if (Math.hypot(q.pos[0] - p.car[2], q.pos[2] - p.car[4]) > 9) return;
-    this.damage(q, Math.min(100, s * 2.6), p, -1);
+    this.damage(q, Math.min(140, s * 2.6 * dmgMult(p.up)), p, -1);
   }
 
   onPick(p, m) {
     const k = this.pickups.find(x => x.id === (m.id | 0));
     if (!k || !k.active || !p.alive) return;
     if (Math.hypot(k.x - p.pos[0], k.z - p.pos[2]) > PICKUP_DIST + 2) return;
-    if (k.kind === 'health') { if (p.hp >= PLAYER_HP) return; p.hp = Math.min(PLAYER_HP, p.hp + 50); }
-    else if (k.kind === 'armor') { if (p.armor >= MAX_ARMOR) return; p.armor = Math.min(MAX_ARMOR, p.armor + 50); }
-    else { p.money += 500; }
+    if (k.kind === 'health') { if (p.hp >= maxHp(p.up)) return; p.hp = Math.min(maxHp(p.up), p.hp + 50); }
+    else if (k.kind === 'armor') { if (p.armor >= maxArmor(p.up)) return; p.armor = Math.min(maxArmor(p.up), p.armor + 50); }
+    else { this.earn(p, 500); }
     k.active = false; k.respawnAt = now() + 30000;
     this.broadcast({ t: 'pk', id: k.id, a: 0, by: p.id, kind: k.kind });
     this.sendStats();
@@ -310,9 +336,10 @@ export class Room {
     if (!q.alive || amount <= 0) return;
     let a = amount;
     if (q.armor > 0) { const ab = Math.min(q.armor, a * 0.7); q.armor -= ab; a -= ab; }
-    q.hp -= a;
-    this.send(q, { t: 'dmg', a: Math.round(amount), by: attacker ? attacker.id : 0 });
-    if (attacker && attacker !== q) this.send(attacker, { t: 'hit', k: q.hp <= 0 ? 1 : 0 });
+    q.hp -= a; q.lastHurt = now();
+    const from = attacker && attacker.pos ? [r2(attacker.pos[0]), r2(attacker.pos[2])] : attacker && attacker.from ? attacker.from : null;
+    this.send(q, { t: 'dmg', a: Math.round(amount), by: attacker ? attacker.id : 0, from });
+    if (attacker && attacker !== q) this.send(attacker, { t: 'hit', k: q.hp <= 0 ? 1 : 0, a: Math.round(amount) });
     if (q.hp <= 0) this.kill(q, attacker, weapon);
   }
 
@@ -323,7 +350,7 @@ export class Room {
     if (q.pending > 0) {
       const kept = Math.floor(q.pending / 2);
       this.send(q, { t: 'n', m: `Vous avez perdu la moitié du butin (${q.pending - kept} $)` });
-      q.money += kept; q.pending = 0;
+      this.earn(q, kept); q.pending = 0;
     }
     q.wanted = 0;
     this.broadcast({ t: 'k', a: attacker ? (attacker.name || 'Police') : null, ac: attacker ? attacker.color : null, v: q.name, vc: q.color, vid: q.id, w: weapon });
@@ -332,7 +359,7 @@ export class Room {
 
   respawn(q) {
     const s = MAP.spawns[(Math.random() * MAP.spawns.length) | 0];
-    q.hp = PLAYER_HP; q.armor = 0; q.alive = true;
+    q.hp = maxHp(q.up); q.armor = spawnArmor(q.up); q.alive = true;
     q.pos = [s[0] + (Math.random() - 0.5) * 3, 0.2, s[1]];
     this.send(q, { t: 'rs', p: q.pos });
     this.sendStats();
@@ -437,7 +464,7 @@ export class Room {
           this.broadcast({ t: 'f', id: -u.id, w: 0, o: [r2(u.x), 1.4, r2(u.z)], e: [r2(tp[0] + (hit ? 0 : (Math.random() - 0.5) * 4)), r2(tp[1] + 1.2), r2(tp[2] + (hit ? 0 : (Math.random() - 0.5) * 4))] });
           if (hit) {
             if (inCar) this.send(t, { t: 'vd', a: 22, by: 0 });
-            else this.damage(t, 7, { name: 'Police', color: '#2c5aa0', id: 0 }, 0);
+            else this.damage(t, 7, { name: 'Police', color: '#2c5aa0', id: 0, from: [r2(u.x), r2(u.z)] }, 0);
           }
         }
         // être vu par la police remet le compteur d'évasion à zéro
@@ -471,12 +498,12 @@ export class Room {
       if (p.seenByPolice) p.unseenT = 0;
       else p.unseenT += dt;
       p.seenByPolice = false;
-      const need = 10 + p.wanted * 3;
+      const need = (10 + p.wanted * 3) * evadeMult(p.up);
       if (p.unseenT >= need) {
         p.wanted = 0; p.unseenT = 0;
         if (p.pending > 0) {
           this.send(p, { t: 'n', m: `Police semée ! Butin encaissé : ${p.pending} $`, big: 1 });
-          p.money += p.pending; p.pending = 0;
+          this.earn(p, p.pending); p.pending = 0;
         } else this.send(p, { t: 'n', m: 'Police semée !', big: 1 });
         this.sendStats();
       }
@@ -511,6 +538,54 @@ export class Room {
 
   sendStats() { this.broadcast({ t: 'st', s: this.statsPayload() }); }
 
+  earn(p, n) { p.money += n; p.earned += n; }
+
+  onBuy(p, u) {
+    if (!UPGRADES[u]) return;
+    const lvl = p.up[u];
+    if (lvl >= UPGRADE_MAX) return;
+    const cost = upgradeCost(lvl);
+    if (p.money < cost) { this.send(p, { t: 'n', m: `Pas assez d'argent (${cost} $ nécessaires)` }); return; }
+    p.money -= cost; p.up[u]++;
+    if (UPGRADES[u].id === 'health' && p.alive) p.hp = Math.min(maxHp(p.up), p.hp + 20);
+    if (UPGRADES[u].id === 'armor' && p.alive) p.armor = Math.min(maxArmor(p.up), p.armor + 20);
+    this.send(p, { t: 'bought', u, l: p.up[u] });
+    this.sendStats();
+  }
+
+  // ---------- circulation et piétons ----------
+  damageTraffic(id, dmg, attacker) {
+    const c = this.city.traffic.find(x => x.id === id);
+    if (!c) return;
+    c.hp -= dmg;
+    c.cruise = 18; // le conducteur s'enfuit
+    if (attacker) this.send(attacker, { t: 'hit', k: c.hp <= 0 ? 1 : 0, a: Math.round(dmg) });
+    if (c.hp <= 0) {
+      this.city.removeTraffic(id);
+      this.broadcast({ t: 'ex', p: [r2(c.x), 0.8, r2(c.z)], k: 'c', by: 0 });
+      this.splash([c.x, 0.8, c.z], 6, 70, null, 5);
+    }
+  }
+  knockPed(id, attacker) {
+    const q = this.city.knockPed(id);
+    if (!q) return;
+    if (attacker && attacker.id) { this.send(attacker, { t: 'hit', k: 1, a: 0 }); this.raiseWanted(attacker, 1); }
+  }
+  onRamPed(p, id, s) {
+    const q = this.city.peds.find(x => x.id === id);
+    if (!q || !p.car || s < 6) return;
+    if (Math.hypot(q.x - p.car[2], q.z - p.car[4]) > 8) return;
+    this.knockPed(id, p);
+  }
+  onJack(p, id) {
+    const c = this.city.traffic.find(x => x.id === id);
+    if (!c || !p.alive) return;
+    if (Math.hypot(c.x - p.pos[0], c.z - p.pos[2]) > 6) return;
+    this.city.removeTraffic(id);
+    this.send(p, { t: 'jacked', v: c.type, c: c.color, x: r2(c.x), z: r2(c.z), yaw: r2(c.yaw), hp: c.hp / TRAFFIC_HP });
+    this.city.scare(c.x, c.z, 20);
+  }
+
   tick() {
     this.tickN++;
     const t = now();
@@ -524,6 +599,17 @@ export class Room {
     this.updateHeists(DT);
     this.updatePolice(DT);
     this.updateWanted(DT);
+    // régénération (amélioration Santé)
+    for (const p of this.players.values()) {
+      const rr = regenRate(p.up);
+      if (rr && p.alive && t - p.lastHurt > 6000 && p.hp < maxHp(p.up)) p.hp = Math.min(maxHp(p.up), p.hp + rr * DT);
+    }
+    // circulation : obstacles = joueurs, voitures des joueurs, police, piétons
+    const live = [...this.players.values()].filter(p => p.connected);
+    const obst = [];
+    for (const p of live) { obst.push({ x: p.pos[0], z: p.pos[2] }); if (p.car) obst.push({ x: p.car[2], z: p.car[4] }); }
+    for (const u of this.police) obst.push(u);
+    this.city.update(DT, live.map(p => p.pos), obst);
 
     // snapshot : états des joueurs (relayés) + police
     const P = [];
@@ -533,7 +619,8 @@ export class Room {
     }
     const C = this.police.map(u => [u.id, r2(u.x), r2(u.z), r2(u.yaw), r2(u.speed), u.target]);
     const H = this.heists.filter(h => h.active).map(h => [h.id, r2(h.progress / h.duration)]);
-    this.broadcast({ t: 's', T: t, P, C, H });
+    const city = this.city.snapshot();
+    this.broadcast({ t: 's', T: t, P, C, H, R: city.R, N: city.N });
     if (this.tickN % 20 === 0) this.sendStats();
   }
 }

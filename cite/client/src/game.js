@@ -4,15 +4,23 @@ import { buildMap, collideCircle, groundY, CURB, HALF } from '../../shared/map.j
 import { WEAPONS } from '../../shared/weapons.js';
 import { VEHICLES, CAR_COLORS } from '../../shared/vehicles.js';
 import { NET_RATE, INTERP_DELAY, PICKUP_DIST, INTERACT_DIST, CAR_OCCUPIED, CAR_HORN, CAR_SIREN, CAR_DEAD, clamp, r2 } from '../../shared/constants.js';
-import { buildWorld, createHeistMarker, createPickup } from './world.js';
-import { createCharacter, createCar, createWeapon } from './models.js';
+import { buildWorld, createHeistMarker, createPickup, applyTimeOfDay } from './world.js';
+import { createCharacter, createCar, createWeapon, mat } from './models.js';
+import { UPGRADES, emptyLevels, sanitizeLevels, maxHp, speedMult, spreadMult, aimAssist, driveMult, carHpMult, reloadMult } from '../../shared/upgrades.js';
 import { Car } from './vehicle.js';
-import { Remote, PoliceCar, rayCar } from './remote.js';
+import { Remote, PoliceCar, TrafficCar, Ped, rayCar } from './remote.js';
 import { FX } from './fx.js';
 import { HUD } from './hud.js';
 import { Input } from './input.js';
 
 const POLICE_DEF = VEHICLES[6];
+const DAY_CYCLE = 16 * 60 * 1000;   // durée d'une journée (ms)
+const QUALITY = {
+  high: { ratio: 1.5, shadows: true, soft: true, pedDist: 140, aa: true },
+  medium: { ratio: 1, shadows: true, soft: false, pedDist: 100, aa: true },
+  low: { ratio: 0.75, shadows: false, soft: false, pedDist: 70, aa: false },
+};
+const HEADLIGHT_MATS = () => [mat('#fffbe0', { emissive: '#fff6c0', emissiveIntensity: 0.8 })];
 const UP = new THREE.Vector3(0, 1, 0);
 
 function carCircles(pos, yaw, def) {
@@ -22,22 +30,26 @@ function carCircles(pos, yaw, def) {
 }
 
 export class Game {
-  constructor(net, audio, me) {
+  constructor(net, audio, me, quality = 'high') {
+    this.quality = QUALITY[quality] ? quality : 'high';
+    const Q = this.Q = QUALITY[this.quality];
     this.net = net; this.audio = audio;
     this.myId = me.id; this.myName = me.name; this.myColor = me.color; this.code = me.code;
     this.map = buildMap();
 
     // rendu
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    this.renderer = new THREE.WebGLRenderer({ antialias: Q.aa, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, Q.ratio));
     this.renderer.setSize(innerWidth, innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = Q.shadows;
+    this.renderer.shadowMap.type = Q.soft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.getElementById('app').appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 1500);
-    this.world = buildWorld(this.scene, this.map);
+    this.world = buildWorld(this.scene, this.map, this.quality);
     this.fx = new FX(this.scene);
     this.hud = new HUD();
     this.input = new Input(this.renderer.domElement);
@@ -70,6 +82,14 @@ export class Game {
     this.camDir = new THREE.Vector3(0, 0, -1);
 
     this.remotes = new Map();
+    this.traffic = new Map();
+    this.peds = new Map();
+    this.up = emptyLevels(); this.maxHp = 100; this.maxArmor = 100;
+    this.upOpen = false;
+    this.skids = []; this.skidT = 0;
+    this.lastHitPoint = null;
+    this.assistTarget = null;
+    this.night = 0;
     this.police = new Map();
     this.info = new Map();    // id -> { name, color }
     this.stats = [];
@@ -113,7 +133,7 @@ export class Game {
     this.renderer.setSize(innerWidth, innerHeight);
   }
 
-  menuOpen() { return this.chatOpen || this.vmenuOpen; }
+  menuOpen() { return this.chatOpen || this.vmenuOpen || this.upOpen; }
 
   // ---------------- réseau ----------------
   setupNet() {
@@ -131,9 +151,28 @@ export class Game {
     });
     n.on('dmg', m => {
       this.hud.damageFlash(m.a); this.audio.hurt();
+      if (m.from) {
+        const ang = Math.atan2(m.from[0] - this.pos.x, m.from[1] - this.pos.z);
+        this.hud.damageDir(-(ang - this.camYaw));
+      }
       if (m.by > 0) { const r = this.remotes.get(m.by); if (r) this.lastAttacker = r.name; }
     });
-    n.on('hit', m => { this.hud.hitmarker(m.k); this.audio.hit(m.k); });
+    n.on('hit', m => {
+      this.hud.hitmarker(m.k); this.audio.hit(m.k);
+      if (m.a && this.lastHitPoint) {
+        const v = this.lastHitPoint.p.clone().project(this.camera);
+        if (v.z < 1) this.hud.damageNumber((v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight, m.a, this.lastHitPoint.hs);
+      }
+    });
+    n.on('bought', m => {
+      this.audio.cash();
+      this.hud.note(`${UPGRADES[m.u].icon} ${UPGRADES[m.u].name} niveau ${m.l} !`);
+    });
+    n.on('jacked', m => {
+      this.spawnVehicle(m.v, m.c, { x: m.x, z: m.z, yaw: m.yaw });
+      if (this.car) this.car.hp = Math.round(this.car.def.hp * Math.max(0.2, m.hp));
+      this.hud.note('Véhicule volé !');
+    });
     n.on('k', m => {
       this.hud.kill(m.a, m.ac, m.v, m.vc, m.w);
       if (m.vid === this.myId) this.die(m.a && m.a !== m.v ? `Mis K.O. par ${m.a}` : 'Vous êtes K.O.');
@@ -178,6 +217,23 @@ export class Game {
     }
     for (const [id, r] of this.remotes) if (!seen.has(id) && now - r.lastSeen > 2500) { r.dispose(); this.remotes.delete(id); }
     const pseen = new Set();
+    // circulation et piétons
+    const tseen = new Set();
+    for (const [id, type, color, x, z, yaw, speed] of m.R || []) {
+      tseen.add(id);
+      let c = this.traffic.get(id);
+      if (!c) { c = new TrafficCar(this.scene, id, type, color); this.traffic.set(id, c); }
+      c.push(m.T, x, z, yaw, speed);
+    }
+    for (const [id, c] of this.traffic) if (!tseen.has(id)) { c.dispose(); this.traffic.delete(id); }
+    const nseen = new Set();
+    for (const [id, x, z, yaw, state, look] of m.N || []) {
+      nseen.add(id);
+      let q = this.peds.get(id);
+      if (!q) { q = new Ped(this.scene, id, look); this.peds.set(id, q); }
+      q.push(m.T, x, z, yaw, state);
+    }
+    for (const [id, q] of this.peds) if (!nseen.has(id)) { q.dispose(); this.peds.delete(id); }
     for (const [id, x, z, yaw, speed] of m.C) {
       pseen.add(id);
       let p = this.police.get(id);
@@ -197,12 +253,16 @@ export class Game {
       if (r[0] === this.myId) {
         const oldMoney = this.money;
         this.money = r[3]; this.pending = r[4]; this.wanted = r[7]; this.hp = r[8]; this.armor = r[9];
+        if (r[14]) this.up = sanitizeLevels(r[14]);
+        this.maxHp = r[15] || 100; this.maxArmor = r[16] || 100;
+        try { localStorage.setItem('cl-profile', JSON.stringify({ money: this.money + this.pending, up: this.up })); } catch {}
+        if (this.upOpen) this.openUpgrades();
         if (!r[10] && this.alive) this.die('Vous êtes K.O.');
         if (this.money > oldMoney + 600) this.audio.cash();
       }
     }
     this.hud.setMoney(this.money, this.pending);
-    this.hud.setHealth(this.hp, this.armor);
+    this.hud.setHealth(this.hp, this.armor, this.maxHp, this.maxArmor);
     this.hud.topRight(s);
     if (this.scoresOpen) this.hud.showScores(true, this.stats, this.myId);
   }
@@ -217,6 +277,10 @@ export class Game {
   // ---------------- clavier ----------------
   onKey(e) {
     const k = (e.key || '').toLowerCase();
+    if (this.upOpen) {
+      if (e.code === 'Escape' || k === 'u') this.closeUpgrades();
+      return;
+    }
     if (this.vmenuOpen) {
       if (e.code === 'Escape' || k === 'm') this.closeVehicleMenu();
       if (e.code === 'Enter') this.spawnVehicle(this.hud.vSel, this.hud.vColor);
@@ -234,6 +298,7 @@ export class Game {
       return;
     }
     if (k === 'm') { this.openVehicleMenu(); return; }
+    if (k === 'u') { this.openUpgrades(); return; }
     if (e.code === 'Tab') { this.scoresOpen = true; this.hud.showScores(true, this.stats, this.myId); }
     if (e.code === 'KeyQ' && !this.wheelOpen) { this.wheelOpen = true; this.hud.showWheel(true, this.weapon); }
   }
@@ -249,6 +314,11 @@ export class Game {
     this.vmenuOpen = true; this.input.unlock();
     this.hud.showVehicleMenu(true, (v, c) => this.spawnVehicle(v, c), () => this.closeVehicleMenu());
   }
+  openUpgrades() {
+    this.upOpen = true; this.input.unlock();
+    this.hud.showUpgrades(true, this.up, this.money, u => this.net.send({ t: 'buy', u }), () => this.closeUpgrades());
+  }
+  closeUpgrades() { this.upOpen = false; this.hud.showUpgrades(false); this.input.lock(); }
   closeVehicleMenu() { this.vmenuOpen = false; this.hud.showVehicleMenu(false); this.input.lock(); }
 
   selectWeapon(i) {
@@ -276,7 +346,7 @@ export class Game {
     collideCircle(this.map, p, VEHICLES[type].wid / 2 + 0.3);
     const wasDriving = this.driving;
     if (this.car) this.removeCar();
-    this.car = new Car(this.scene, type, CAR_COLORS[colorIdx], p.x, p.z, yaw);
+    this.car = new Car(this.scene, type, CAR_COLORS[colorIdx], p.x, p.z, yaw, { speed: driveMult(this.up), hp: carHpMult(this.up) });
     this.car.colorIdx = colorIdx;
     this.car.onDestroyed = () => this.onCarDestroyed();
     this.hud.note(`${VEHICLES[type].name} prête !`);
@@ -339,11 +409,11 @@ export class Game {
     this.aiming = false;
   }
   respawn(p) {
-    this.alive = true; this.hp = 100;
+    this.alive = true; this.hp = this.maxHp;
     this.pos.set(p[0], p[1], p[2]); this.vy = 0;
     this.ammo = WEAPONS.map(w => w.mag); this.reloadT = 0;
     this.hud.showDeath(false);
-    this.hud.setHealth(100, 0);
+    this.hud.setHealth(this.maxHp, 0, this.maxHp, this.maxArmor);
   }
 
   // ---------------- tirs ----------------
@@ -364,6 +434,12 @@ export class Game {
       if (r.car && !(r.car.flags & CAR_DEAD)) { const h = rayCar(ray, r.car.model, r.car.def, maxD); if (h) consider(h.d, h.p, 'v' + r.id); }
     }
     for (const p of this.police.values()) { const h = rayCar(ray, p.model, POLICE_DEF, maxD); if (h) consider(h.d, h.p, 'c' + p.id); }
+    for (const c of this.traffic.values()) { const h = rayCar(ray, c.model, c.def, maxD); if (h) consider(h.d, h.p, 't' + c.id); }
+    for (const q of this.peds.values()) {
+      if (q.state === 2 || !q.ch.root.visible) continue;
+      box.min.set(q.pos.x - 0.35, q.pos.y, q.pos.z - 0.35); box.max.set(q.pos.x + 0.35, q.pos.y + 1.85, q.pos.z + 0.35);
+      if (ray.intersectBox(box, hp)) consider(hp.distanceTo(ray.origin), hp.clone(), 'n' + q.id);
+    }
     if (this.car && !this.driving && !this.car.dead) { const h = rayCar(ray, this.car.model, this.car.def, maxD); if (h) consider(h.d, h.p, 'own'); }
     return best;
   }
@@ -389,7 +465,8 @@ export class Game {
     const minD = this.driving || this.passengerOf ? this.camDist * 0.7 : Math.max(0, this.camDist - 0.6);
     const hits = new Map();
     let firstEnd = null;
-    const spreadMul = this.aiming ? 0.5 : 1.2;
+    const spreadMul = (this.aiming ? 0.5 : 1.2) * spreadMult(this.up);
+    this.lastHitPoint = null;
     for (let i = 0; i < w.pellets; i++) {
       const dir = this.camDir.clone();
       if (w.spread) {
@@ -405,6 +482,7 @@ export class Game {
       if (i < 4) this.fx.tracer(muzzle, end);
       if (h) {
         this.fx.impact(h.p, h.target && h.target[0] === 'p' ? '#ff4d4d' : '#d8d8d8');
+        if (h.target && h.target !== 'own' && !this.lastHitPoint) this.lastHitPoint = { p: h.p.clone(), hs: !!h.hs };
         if (h.target === 'own') this.car.damage(w.dmg);
         else if (h.target) {
           const cur = hits.get(h.target) || [h.target, 0, 0];
@@ -425,7 +503,7 @@ export class Game {
   startReload() {
     const w = WEAPONS[this.weapon];
     if (this.reloadT > 0 || this.ammo[this.weapon] >= w.mag) return;
-    this.reloadT = w.reload; this.reloadW = this.weapon;
+    this.reloadT = w.reload * reloadMult(this.up); this.reloadW = this.weapon;
     this.audio.reload();
   }
 
@@ -549,6 +627,7 @@ export class Game {
       // tir
       const w = WEAPONS[this.weapon];
       this.aiming = active && inp.mouse.right && !this.wheelOpen;
+      this.updateAimAssist(dt, active && !this.wheelOpen && (this.aiming || (aimAssist(this.up) >= 5 && inp.mouse.left)));
       const wantFire = active && !this.wheelOpen && (w.auto ? inp.mouse.left : inp.mouse.leftPressed);
       if (wantFire) this.fire();
       // ramassage
@@ -587,6 +666,9 @@ export class Game {
     const rt = performance.now() + (this.offset || 0) - INTERP_DELAY;
     for (const r of this.remotes.values()) r.update(rt, dt, time);
     for (const p of this.police.values()) p.update(rt, dt, time);
+    for (const c of this.traffic.values()) c.update(rt, dt, time);
+    for (const q of this.peds.values()) q.update(rt, dt, this.camera.position, this.Q.pedDist);
+    this.updateSkids(dt);
     this.updateRockets(dt);
     this.fx.update(dt);
 
@@ -622,7 +704,7 @@ export class Game {
     const inp = this.input;
     const f = active ? inp.fwd : 0, s = active ? inp.side : 0;
     const sprint = active && inp.down('ShiftLeft', 'ShiftRight') && !this.aiming;
-    const speed = this.aiming ? 3.2 : sprint ? 8.2 : 4.8;
+    const speed = (this.aiming ? 3.2 : sprint ? 8.2 : 4.8) * speedMult(this.up);
     const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw);
     const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw);
     let mx = fx * f + rx * s, mz = fz * f + rz * s;
@@ -639,7 +721,7 @@ export class Game {
     }
     // saut / gravité
     const gy = groundY(this.map, this.pos.x, this.pos.z);
-    if (active && inp.hit('Space') && this.onGround) { this.vy = 6.5; this.onGround = false; }
+    if (active && inp.hit('Space') && this.onGround) { this.vy = 6.5 * Math.sqrt(speedMult(this.up)); this.onGround = false; }
     this.vy -= 20 * dt;
     this.pos.y += this.vy * dt;
     if (this.pos.y <= gy) { this.pos.y = gy; this.vy = 0; this.onGround = true; }
@@ -674,6 +756,13 @@ export class Game {
       }
     });
     // percuter un piéton
+    if (Math.abs(car.speed) > 6) for (const q of this.peds.values()) {
+      if (q.state === 2) continue;
+      for (const c of car.circles()) if (Math.hypot(c.x - q.pos.x, c.z - q.pos.z) < c.r + 0.5 && (this.ramTimes['n' + q.id] || 0) < time - 1) {
+        this.ramTimes['n' + q.id] = time;
+        this.net.send({ t: 'rampd', id: q.id, s: r2(Math.abs(car.speed)) });
+      }
+    }
     if (Math.abs(car.speed) > 7) for (const r of this.remotes.values()) {
       if (!r.alive || r.mode !== 0) continue;
       for (const c of car.circles()) if (Math.hypot(c.x - r.pos.x, c.z - r.pos.z) < c.r + 0.5 && (this.ramTimes[r.id] || 0) < time - 1) {
@@ -694,6 +783,7 @@ export class Game {
       if (!forPlayer && r.alive && r.mode === 0) out.push({ x: r.pos.x, z: r.pos.z, r: 0.4, soft: true });
     }
     for (const p of this.police.values()) for (const c of carCircles(p.pos, p.yaw, POLICE_DEF)) out.push(c);
+    for (const t of this.traffic.values()) for (const c of carCircles(t.pos, t.yaw, t.def)) out.push(c);
     for (const d of this.display) if (d.model.visible) for (const c of carCircles(d.model.position, d.yaw, d.def)) out.push(c);
     if (forPlayer && this.car) for (const c of this.car.circles()) out.push(c);
     return out;
@@ -708,6 +798,11 @@ export class Game {
     for (const r of this.remotes.values()) {
       if (r.car && r.mode === 1 && !(r.car.flags & CAR_DEAD) && r.car.pos.distanceTo(P) < r.car.def.len / 2 + 1.5) {
         return { prompt: `<kbd>F</kbd> Monter en passager avec ${r.name}`, fOnly: true, act: () => this.enterPassenger(r) };
+      }
+    }
+    for (const t of this.traffic.values()) {
+      if (t.pos.distanceTo(P) < t.def.len / 2 + 1.6) {
+        return { prompt: `${K} Voler ${t.def.name} (${t.def.cls})`, act: () => this.net.send({ t: 'jack', id: t.id }) };
       }
     }
     for (const d of this.display) {
@@ -746,8 +841,8 @@ export class Game {
       if (this.aiming) { dist *= 0.7; shoulder = 0.8; }
     } else {
       pivot = this.pos.clone().add(new THREE.Vector3(0, this.alive ? 1.62 : 0.6, 0));
-      dist = this.aiming ? 2.1 : 3.9;
-      shoulder = this.aiming ? 0.75 : 0.55;
+      dist = this.aiming ? 2.5 : 3.9;
+      shoulder = this.aiming ? 1.0 : 0.55;
       if (scoped) { dist = 0; shoulder = 0; }
     }
     this.camDist += (dist - this.camDist) * Math.min(1, dt * 10);
@@ -777,9 +872,11 @@ export class Game {
     if (Math.abs(cam.fov - fov) > 0.1) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 12); cam.updateProjectionMatrix(); }
     this.ch.root.visible = this.ch.root.visible && !scoped;
     // ombre portée suivant le joueur
-    const sun = this.world.sun;
-    sun.position.set(pivot.x + 80, 140, pivot.z + 50);
-    sun.target.position.set(pivot.x, 0, pivot.z);
+    // cycle jour / nuit, synchronisé sur l'heure du serveur
+    const serverNow = performance.now() + (this.offset != null ? this.offset : Date.now() - performance.now());
+    this.night = applyTimeOfDay(this.world, this.scene, (serverNow / DAY_CYCLE + 0.35) % 1, pivot);
+    for (const m of HEADLIGHT_MATS()) m.emissiveIntensity = 0.8 + this.night * 2.5;
+    this.updateHeadlight();
     this.audio.setListener(cam.position.x, cam.position.y, cam.position.z);
   }
 
@@ -828,8 +925,87 @@ export class Game {
       for (const r of this.remotes.values()) { const p = r.mode === 1 && r.car ? r.car.pos : r.pos; others.push({ x: p.x, z: p.z, color: r.color }); }
       const facing = this.driving && this.car ? this.car.yaw : this.yaw;
       hud.arrowRot = -(facing - this.camYaw);
+      hud.mmExtra = [...this.traffic.values()].map(c => c.pos);
       hud.minimap(this.map, this.pos, this.camYaw, others, [...this.police.values()].map(p => p.pos), this.heists, this.pickups);
     }
+  }
+
+  // visée assistée (amélioration Précision) : attire la caméra vers la cible la plus proche du réticule
+  updateAimAssist(dt, on) {
+    const lvl = aimAssist(this.up);
+    if (!on || lvl < 2 || !this.alive) { this.assistTarget = null; this.hud.aimTarget(null); return; }
+    const cone = [0, 0, 0.06, 0.09, 0.12, 0.17][lvl];
+    const range = WEAPONS[this.weapon].range;
+    const cam = this.camera.position;
+    let best = null, bestA = cone;
+    const cands = [];
+    for (const r of this.remotes.values()) if (r.alive && r.mode === 0) cands.push(r.pos.clone().setY(r.pos.y + 1.25));
+    for (const p of this.police.values()) cands.push(p.pos.clone().setY(1.1));
+    for (const q of this.peds.values()) if (q.state !== 2 && q.ch.root.visible) cands.push(q.pos.clone().setY(q.pos.y + 1.2));
+    const dir = new THREE.Vector3();
+    for (const c of cands) {
+      dir.copy(c).sub(cam);
+      const d = dir.length();
+      if (d > range || d < 1) continue;
+      dir.divideScalar(d);
+      const a = dir.angleTo(this.camDir);
+      if (a < bestA) {
+        const h = this.raycast(new THREE.Ray(cam.clone(), dir.clone()), d + 1, Math.max(0, this.camDist - 0.6));
+        if (h && h.solid && h.d < d - 1) continue; // un mur bloque
+        bestA = a; best = c;
+      }
+    }
+    this.assistTarget = best;
+    if (!best) { this.hud.aimTarget(null); return; }
+    dir.copy(best).sub(cam).normalize();
+    const ty = Math.atan2(dir.x, dir.z), tp = Math.asin(clamp(dir.y, -1, 1));
+    const k = lvl >= 5 ? 1 : Math.min(1, dt * (2 + lvl * 1.5));
+    let dy = ty - this.camYaw; while (dy > Math.PI) dy -= Math.PI * 2; while (dy < -Math.PI) dy += Math.PI * 2;
+    this.camYaw += dy * k; this.camPitch += (tp - this.camPitch) * k;
+    const v = best.clone().project(this.camera);
+    this.hud.aimTarget((v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight, lvl >= 5);
+  }
+
+  // traces de pneus, fumée et crissement quand la voiture dérape
+  updateSkids(dt) {
+    const car = this.car;
+    const sliding = car && this.driving && !car.dead && car.slip > 2.6 && Math.abs(car.speed) > 5 && !car.def.bike;
+    if (this.audio.ok) {
+      if (sliding) { if (!this.screech) this.screech = this.audio.screech(); this.screech && this.screech.set(Math.min(0.25, (car.slip - 2) * 0.05)); }
+      else if (this.screech) { this.screech.stop(); this.screech = null; }
+    }
+    this.skidT -= dt;
+    if (sliding && this.skidT <= 0) {
+      this.skidT = 0.03;
+      if (!this.skidGeo) { this.skidGeo = new THREE.PlaneGeometry(0.3, 0.9); this.skidGeo.rotateX(-Math.PI / 2); this.skidMat = new THREE.MeshBasicMaterial({ color: '#111', transparent: true, opacity: 0.45, depthWrite: false }); }
+      const sx = Math.cos(car.yaw), sz = -Math.sin(car.yaw), bx = -Math.sin(car.yaw) * car.def.len * 0.32, bz = -Math.cos(car.yaw) * car.def.len * 0.32;
+      for (const side of [-1, 1]) {
+        let m = this.skids.length >= 240 ? this.skids.shift() : new THREE.Mesh(this.skidGeo, this.skidMat);
+        m.position.set(car.pos.x + bx + sx * side * (car.def.wid / 2 - 0.25), car.pos.y + 0.02, car.pos.z + bz + sz * side * (car.def.wid / 2 - 0.25));
+        m.rotation.y = car.yaw;
+        if (!m.parent) this.scene.add(m);
+        this.skids.push(m);
+        if (Math.random() < 0.3) this.fx.smoke(m.position.clone().setY(m.position.y + 0.3));
+      }
+    }
+  }
+
+  // phares du véhicule local la nuit
+  updateHeadlight() {
+    const on = this.driving && this.car && !this.car.dead && this.night > 0.35;
+    if (on && !this.headlight) {
+      this.headlight = new THREE.SpotLight('#fff3d0', 0, 70, 0.55, 0.5, 1.2);
+      this.headTarget = new THREE.Object3D();
+      this.scene.add(this.headlight, this.headTarget);
+      this.headlight.target = this.headTarget;
+    }
+    if (!this.headlight) return;
+    this.headlight.visible = !!on;
+    if (!on) return;
+    const c = this.car, fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+    this.headlight.intensity = 60 * this.night;
+    this.headlight.position.set(c.pos.x + fx * c.def.len * 0.5, c.pos.y + 1, c.pos.z + fz * c.def.len * 0.5);
+    this.headTarget.position.set(c.pos.x + fx * 20, 0, c.pos.z + fz * 20);
   }
 
   sendState() {
@@ -852,6 +1028,7 @@ export class Game {
     cancelAnimationFrame(this.raf);
     this.input.unlock();
     for (const r of this.remotes.values()) r.dispose();
+    if (this.screech) this.screech.stop();
     [this.engine, this.hornS, this.sirenS, this.policeSiren].forEach(s => s && s.stop());
     this.renderer.dispose();
     this.renderer.domElement.remove();

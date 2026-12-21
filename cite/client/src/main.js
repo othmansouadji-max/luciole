@@ -21,6 +21,9 @@ function renderColors() {
   $('colors').querySelectorAll('div').forEach(d => d.onclick = () => { color = d.dataset.c; localStorage.setItem('cl-color', color); renderColors(); });
 }
 renderColors();
+$('gfx').value = localStorage.getItem('cl-gfx') || 'high';
+$('gfx').onchange = () => localStorage.setItem('cl-gfx', $('gfx').value);
+const profile = () => { try { return JSON.parse(localStorage.getItem('cl-profile') || 'null'); } catch { return null; } };
 
 const roomParam = new URLSearchParams(location.search).get('room');
 if (roomParam) { $('code').value = roomParam.toUpperCase().slice(0, 5); $('btnJoin').textContent = `Rejoindre ${$('code').value}`; }
@@ -38,7 +41,7 @@ function busy(on) { $('btnCreate').disabled = $('btnJoin').disabled = on; }
 $('btnCreate').onclick = async () => {
   const name = getName(); if (!name) return;
   audio.init(); busy(true); menuError('');
-  try { await net.connect({ t: 'create', name, color }); }
+  try { await net.connect({ t: 'create', name, color, profile: profile() }); }
   catch (e) { menuError(P2P ? 'Connexion impossible. Vérifie ta connexion internet et réessaie.' : 'Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
   busy(false);
 };
@@ -47,7 +50,7 @@ $('btnJoin').onclick = async () => {
   const code = $('code').value.trim().toUpperCase();
   if (code.length !== 5) { menuError('Entre un code de salon à 5 lettres'); $('code').focus(); return; }
   audio.init(); busy(true); menuError('');
-  try { await net.connect({ t: 'join', code, name, color }); }
+  try { await net.connect({ t: 'join', code, name, color, profile: profile() }); }
   catch (e) { if (!$('menuErr').textContent) menuError(P2P ? 'Connexion impossible. Vérifie le code et ta connexion internet.' : 'Serveur injoignable. Le serveur est-il lancé (npm start) ?'); }
   busy(false);
 };
@@ -116,11 +119,11 @@ net.on('lobby', m => {
 net.on('start', m => {
   if (game) return;
   for (const s of ['menu', 'lobby', 'reconnect']) $(s).classList.add('hidden');
-  game = new Game(net, audio, me);
+  game = new Game(net, audio, me, localStorage.getItem('cl-gfx') || 'high');
   window.__game = game;
   for (const p of lobbyPlayers) game.info.set(p.id, { name: p.name, color: p.color });
   if (m.spawn) game.pos.set(m.spawn[0], m.spawn[1], m.spawn[2]);
-  game.hud.note(m.resume ? 'Partie reprise' : 'Bienvenue à Cité Libre ! M : véhicules · E : braquer les magasins ($ sur la carte)');
+  game.hud.note(m.resume ? 'Partie reprise' : 'Bienvenue à Cité Libre ! M : véhicules · U : améliorations · E : braquer les magasins ($ sur la carte)');
   game.hud.chat(null, null, `Salon ${me.code} — invite tes amis avec ce code`);
 });
 

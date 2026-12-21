@@ -4,18 +4,34 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { HALF, WORLD, ROAD, BLOCK, CURB, MAP_N, CELL } from '../../shared/map.js';
 import { mat } from './models.js';
 
-function windowTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#5b6b7d'; g.fillRect(14, 12, 36, 34);
-  g.fillStyle = '#8fa6bd'; g.fillRect(14, 12, 36, 10);
-  g.fillStyle = '#e5e5e5'; g.fillRect(10, 48, 44, 4);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.magFilter = THREE.LinearFilter; t.anisotropy = 4;
-  return t;
+// façade : 4 × 4 fenêtres par motif ; la version « émissive » allume certaines fenêtres la nuit
+function windowTextures() {
+  const mk = lit => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d');
+    g.fillStyle = lit ? '#000000' : '#ffffff'; g.fillRect(0, 0, 256, 256);
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      const x = i * 64, y = j * 64;
+      if (lit) {
+        const on = rnd() < 0.45;
+        g.fillStyle = on ? ['#ffd98a', '#ffe9b3', '#fff1c9', '#bfe3ff'][(rnd() * 4) | 0] : '#000';
+        g.fillRect(x + 14, y + 12, 36, 34);
+      } else {
+        rnd();
+        g.fillStyle = '#5b6b7d'; g.fillRect(x + 14, y + 12, 36, 34);
+        g.fillStyle = '#8fa6bd'; g.fillRect(x + 14, y + 12, 36, 10);
+        g.fillStyle = '#e5e5e5'; g.fillRect(x + 10, y + 48, 44, 4);
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  };
+  return { map: mk(false), emissive: mk(true) };
 }
 
 export function signTexture(text, bg = '#1d3557', fg = '#ffffff', w = 512, h = 128) {
@@ -38,8 +54,8 @@ function coloredBox(w, h, d, x, y, z, color, windows = false) {
   for (let f = 0; f < 6; f++) {
     let su = 0, sv = 0;
     if (windows) {
-      if (f === 0 || f === 1) { su = Math.max(1, Math.round(d / 5)); sv = Math.max(1, Math.round(h / 4)); }
-      else if (f === 4 || f === 5) { su = Math.max(1, Math.round(w / 5)); sv = Math.max(1, Math.round(h / 4)); }
+      if (f === 0 || f === 1) { su = Math.max(1, Math.round(d / 5)) / 4; sv = Math.max(1, Math.round(h / 4)) / 4; }
+      else if (f === 4 || f === 5) { su = Math.max(1, Math.round(w / 5)) / 4; sv = Math.max(1, Math.round(h / 4)) / 4; }
     }
     for (let k = 0; k < 4; k++) {
       const i = f * 4 + k;
@@ -54,7 +70,7 @@ function coloredBox(w, h, d, x, y, z, color, windows = false) {
   return g;
 }
 
-export function buildWorld(scene, map) {
+export function buildWorld(scene, map, quality = 'high') {
   const group = new THREE.Group();
   scene.add(group);
 
@@ -65,8 +81,9 @@ export function buildWorld(scene, map) {
   scene.add(hemi);
   const sun = new THREE.DirectionalLight('#fff3dd', 2.2);
   sun.position.set(80, 140, 50);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.castShadow = quality !== 'low';
+  const sm = quality === 'high' ? 2048 : 1024;
+  sun.shadow.mapSize.set(sm, sm);
   const sc = sun.shadow.camera; sc.left = -90; sc.right = 90; sc.top = 90; sc.bottom = -90; sc.near = 10; sc.far = 400;
   sun.shadow.bias = -0.0005;
   scene.add(sun, sun.target);
@@ -110,7 +127,7 @@ export function buildWorld(scene, map) {
   flatMesh.receiveShadow = true; group.add(flatMesh);
 
   // bâtiments (géométrie fusionnée, fenêtres par texture)
-  const tex = windowTexture();
+  const tex = windowTextures();
   const geos = [];
   const decor = [];
   for (const o of map.obstacles) {
@@ -134,7 +151,8 @@ export function buildWorld(scene, map) {
       }
     }
   }
-  const bMesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshLambertMaterial({ vertexColors: true, map: tex }));
+  const bMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tex.map, emissiveMap: tex.emissive, emissive: '#ffffff', emissiveIntensity: 0 });
+  const bMesh = new THREE.Mesh(mergeGeometries(geos), bMat);
   bMesh.castShadow = true; bMesh.receiveShadow = true; group.add(bMesh);
   if (decor.length) {
     const dm = new THREE.Mesh(mergeGeometries(decor), new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -196,7 +214,8 @@ export function buildWorld(scene, map) {
   const poleGeo = new THREE.CylinderGeometry(0.1, 0.14, 6, 6); poleGeo.translate(0, 3, 0);
   const headGeo = new THREE.BoxGeometry(0.5, 0.25, 1.4); headGeo.translate(0, 6, 0.5);
   const poles = new THREE.InstancedMesh(poleGeo, mat('#3d4650'), map.lamps.length);
-  const heads = new THREE.InstancedMesh(headGeo, mat('#f7f3d6', { emissive: '#706a3d' }), map.lamps.length);
+  const lampMat = new THREE.MeshLambertMaterial({ color: '#f7f3d6', emissive: '#ffd27a', emissiveIntensity: 0.1 });
+  const heads = new THREE.InstancedMesh(headGeo, lampMat, map.lamps.length);
   map.lamps.forEach(([x, z], i) => {
     // tête orientée vers la route la plus proche
     const lx = ((x - map.roads[0]) % CELL + CELL) % CELL, lz = ((z - map.roads[0]) % CELL + CELL) % CELL;
@@ -220,7 +239,58 @@ export function buildWorld(scene, map) {
     h.position.set(Math.cos(a) * r, 30, Math.sin(a) * r); group.add(h);
   }
 
-  return { group, sun, hemi, bMesh };
+  // ciel en dégradé + étoiles
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms: { top: { value: new THREE.Color('#4a90d9') }, bottom: { value: new THREE.Color('#bfe0f2') } },
+    vertexShader: 'varying float h; void main(){ h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying float h; void main(){ gl_FragColor = vec4(mix(bottom, top, smoothstep(-0.05, 0.45, h)), 1.0); }',
+    side: THREE.BackSide, depthWrite: false, fog: false,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1300, 24, 12), skyMat);
+  sky.renderOrder = -1; scene.add(sky);
+  const sp = [];
+  for (let i = 0; i < 700; i++) {
+    const a = Math.random() * Math.PI * 2, e = 0.08 + Math.random() * 1.4;
+    sp.push(Math.cos(a) * Math.cos(e) * 1200, Math.sin(e) * 1200, Math.sin(a) * Math.cos(e) * 1200);
+  }
+  const starGeo = new THREE.BufferGeometry(); starGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: '#ffffff', size: 2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  scene.add(stars);
+
+  return { group, sun, hemi, bMesh, bMat, lampMat, sky, skyMat, stars };
+}
+
+// cycle jour / nuit : tod dans [0, 1[ (0,5 = midi)
+const C = (a) => new THREE.Color(a);
+const SKY = {
+  dayTop: C('#5a9fdc'), dayBot: C('#bfe0f2'), duskTop: C('#3d5a80'), duskBot: C('#f4a261'), nightTop: C('#040814'), nightBot: C('#16213a'),
+};
+const tmpA = new THREE.Color(), tmpB = new THREE.Color();
+export function applyTimeOfDay(world, scene, tod, center) {
+  const ang = (tod - 0.25) * Math.PI * 2;
+  const elev = Math.sin(ang) + 0.6;                               // nuits plus courtes que les jours
+  const day = THREE.MathUtils.smoothstep(elev, -0.15, 0.45);      // 0 nuit, 1 jour
+  const dusk = Math.max(0, 1 - Math.abs(elev - 0.1) / 0.35) * 0.9; // aube / crépuscule
+  tmpA.copy(SKY.nightTop).lerp(SKY.dayTop, day).lerp(SKY.duskTop, dusk * 0.5);
+  tmpB.copy(SKY.nightBot).lerp(SKY.dayBot, day).lerp(SKY.duskBot, dusk);
+  world.skyMat.uniforms.top.value.copy(tmpA);
+  world.skyMat.uniforms.bottom.value.copy(tmpB);
+  scene.fog.color.copy(tmpB);
+  world.hemi.intensity = 0.28 + 0.97 * day;
+  const sun = world.sun;
+  sun.intensity = 0.35 + 1.85 * day;
+  sun.color.set(day > 0.05 ? '#fff3dd' : '#9fb4ff').lerp(C('#ffa45c'), dusk * 0.7);
+  // le soleil (ou la lune la nuit) tourne autour de la ville
+  const sx = Math.cos(ang), sy = Math.max(0.35, Math.abs(Math.sin(ang)));
+  sun.position.set(center.x + sx * 120, 160 * sy, center.z + 60);
+  sun.target.position.set(center.x, 0, center.z);
+  const night = 1 - day;
+  world.bMat.emissiveIntensity = night * 0.9;
+  world.lampMat.emissiveIntensity = 0.1 + night * 1.6;
+  world.stars.material.opacity = Math.max(0, night - 0.3) * 1.3;
+  world.sky.position.copy(center);
+  world.stars.position.copy(center);
+  return night;
 }
 
 // zone de braquage (anneau lumineux) et objets à ramasser

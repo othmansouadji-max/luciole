@@ -152,6 +152,21 @@ export class Audio {
     };
   }
 
+  // crissement de pneus
+  screech() {
+    if (!this.ctx) return null;
+    const c = this.ctx;
+    const n = this.noiseSrc();
+    const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1900; f.Q.value = 9;
+    const f2 = c.createBiquadFilter(); f2.type = 'peaking'; f2.frequency.value = 2600; f2.gain.value = 12;
+    const g = c.createGain(); g.gain.value = 0;
+    n.connect(f); f.connect(f2); f2.connect(g); g.connect(this.master); n.start();
+    return {
+      set(vol) { g.gain.setTargetAtTime(vol, c.currentTime, 0.05); },
+      stop() { try { g.gain.setTargetAtTime(0, c.currentTime, 0.05); n.stop(c.currentTime + 0.3); } catch {} },
+    };
+  }
+
   // sirène (police ou véhicule de patrouille joueur)
   siren() {
     if (!this.ctx) return null;

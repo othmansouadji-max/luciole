@@ -28,7 +28,7 @@ export function createHub({ allowCode = false, log = () => {} } = {}) {
           const code = allowCode && validCode(m.code) && !rooms.has(m.code) ? m.code : newCode(c => rooms.has(c));
           room = new Room(code, c => rooms.delete(c));
           rooms.set(code, room);
-          player = room.addPlayer(sock, cleanName(m.name), cleanColor(m.color));
+          player = room.addPlayer(sock, cleanName(m.name), cleanColor(m.color), m.profile);
           log(`[salon ${code}] créé par ${player.name}`);
         } else if (m.t === 'join') {
           const code = String(m.code || '').toUpperCase().trim();
@@ -36,7 +36,7 @@ export function createHub({ allowCode = false, log = () => {} } = {}) {
           if (!r) return err(`Code de salon inconnu : « ${code} »`, 'unknown');
           if (r.players.size >= MAX_PLAYERS) return err(`Le salon ${code} est plein (${MAX_PLAYERS} joueurs maximum)`, 'full');
           room = r;
-          player = r.addPlayer(sock, cleanName(m.name), cleanColor(m.color));
+          player = r.addPlayer(sock, cleanName(m.name), cleanColor(m.color), m.profile);
         } else if (m.t === 'resume') {
           const r = rooms.get(String(m.code || '').toUpperCase());
           const p = r && r.resume(sock, String(m.token || ''), m.id | 0);
