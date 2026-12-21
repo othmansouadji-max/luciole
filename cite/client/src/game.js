@@ -1,0 +1,860 @@
+// Boucle de jeu : joueur local, véhicule local, tirs, réseau, caméra, HUD
+import * as THREE from 'three';
+import { buildMap, collideCircle, groundY, CURB, HALF } from '../../shared/map.js';
+import { WEAPONS } from '../../shared/weapons.js';
+import { VEHICLES, CAR_COLORS } from '../../shared/vehicles.js';
+import { NET_RATE, INTERP_DELAY, PICKUP_DIST, INTERACT_DIST, CAR_OCCUPIED, CAR_HORN, CAR_SIREN, CAR_DEAD, clamp, r2 } from '../../shared/constants.js';
+import { buildWorld, createHeistMarker, createPickup } from './world.js';
+import { createCharacter, createCar, createWeapon } from './models.js';
+import { Car } from './vehicle.js';
+import { Remote, PoliceCar, rayCar } from './remote.js';
+import { FX } from './fx.js';
+import { HUD } from './hud.js';
+import { Input } from './input.js';
+
+const POLICE_DEF = VEHICLES[6];
+const UP = new THREE.Vector3(0, 1, 0);
+
+function carCircles(pos, yaw, def) {
+  const f = def.len / 2 - def.wid / 2, sx = Math.sin(yaw), cz = Math.cos(yaw), r = def.bike ? 0.55 : def.wid / 2 + 0.1;
+  if (def.bike) return [{ x: pos.x + sx * 0.5, z: pos.z + cz * 0.5, r }, { x: pos.x - sx * 0.5, z: pos.z - cz * 0.5, r }];
+  return [{ x: pos.x + sx * f, z: pos.z + cz * f, r }, { x: pos.x - sx * f, z: pos.z - cz * f, r }];
+}
+
+export class Game {
+  constructor(net, audio, me) {
+    this.net = net; this.audio = audio;
+    this.myId = me.id; this.myName = me.name; this.myColor = me.color; this.code = me.code;
+    this.map = buildMap();
+
+    // rendu
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.getElementById('app').appendChild(this.renderer.domElement);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 1500);
+    this.world = buildWorld(this.scene, this.map);
+    this.fx = new FX(this.scene);
+    this.hud = new HUD();
+    this.input = new Input(this.renderer.domElement);
+    this.input.onKey = e => this.onKey(e);
+    addEventListener('keyup', e => this.onKeyUp(e));
+    addEventListener('resize', () => this.resize());
+    this.renderer.domElement.addEventListener('click', () => { if (!this.menuOpen()) { this.input.lock(); this.audio.init(); } });
+    document.addEventListener('pointerlockchange', () => this.hud.clickToPlay(!this.input.locked && !this.menuOpen()));
+
+    // boîtes de collision des bâtiments pour les tirs
+    this.boxes = this.map.obstacles.map(o => new THREE.Box3(new THREE.Vector3(o.x0, 0, o.z0), new THREE.Vector3(o.x1, o.h + CURB, o.z1)));
+
+    // joueur local
+    this.ch = createCharacter(this.myColor);
+    this.scene.add(this.ch.root);
+    const sp = this.map.spawns[(this.myId - 1) % this.map.spawns.length];
+    this.pos = new THREE.Vector3(sp[0], CURB, sp[1]);
+    this.vy = 0; this.onGround = true;
+    this.yaw = Math.PI; this.camYaw = Math.PI; this.camPitch = -0.15;
+    this.alive = true; this.hp = 100; this.armor = 0;
+    this.money = 0; this.pending = 0; this.wanted = 0;
+    this.weapon = 0;
+    this.ammo = WEAPONS.map(w => w.mag);
+    this.reloadT = 0; this.fireCd = 0;
+    this.aiming = false;
+    this.anim = 0;
+    this.car = null; this.driving = false; this.passengerOf = 0;
+    this.camDist = 4; this.camShake = 0; this.lastCamInput = 0;
+    this.carCamYaw = 0;
+    this.camDir = new THREE.Vector3(0, 0, -1);
+
+    this.remotes = new Map();
+    this.police = new Map();
+    this.info = new Map();    // id -> { name, color }
+    this.stats = [];
+    this.rockets = [];
+    this.sendT = 0; this.offset = null;
+    this.pickTimes = {}; this.ramTimes = {};
+    this.alarmT = 0;
+    this.chatOpen = false; this.vmenuOpen = false; this.wheelOpen = false; this.scoresOpen = false;
+
+    // objets à ramasser
+    this.pickups = this.map.pickups.map(p => {
+      const m = createPickup(p.kind); m.position.set(p.x, CURB + 0.8, p.z); this.scene.add(m);
+      return { ...p, active: true, mesh: m };
+    });
+    // braquages
+    this.heists = this.map.heists.map(h => {
+      const m = createHeistMarker(h); this.scene.add(m);
+      return { ...h, active: false, progress: 0, ready: true, readyAt: 0, mesh: m };
+    });
+    // voitures exposées au garage
+    this.display = (this.map.garage ? this.map.garage.slots : []).map(s => {
+      const m = createCar(s.v, CAR_COLORS[(s.v * 3 + 1) % CAR_COLORS.length]);
+      m.position.set(s.x, CURB, s.z); m.rotation.y = s.yaw;
+      this.scene.add(m);
+      return { ...s, model: m, color: (s.v * 3 + 1) % CAR_COLORS.length, def: VEHICLES[s.v] };
+    });
+
+    this.engine = null; this.hornS = null; this.sirenS = null; this.policeSiren = null;
+    this.setupNet();
+    this.hud.show(true);
+    this.hud.setRoom(this.code);
+    this.hud.setWanted(0);
+    this.hud.clickToPlay(true);
+    this.last = performance.now();
+    this.running = true;
+    this.raf = requestAnimationFrame(t => this.frame(t));
+  }
+
+  resize() {
+    this.camera.aspect = innerWidth / innerHeight; this.camera.updateProjectionMatrix();
+    this.renderer.setSize(innerWidth, innerHeight);
+  }
+
+  menuOpen() { return this.chatOpen || this.vmenuOpen; }
+
+  // ---------------- réseau ----------------
+  setupNet() {
+    const net = this.net;
+    this.unsubs = [];
+    const n = { on: (t, fn) => this.unsubs.push(net.on(t, fn)) };
+    n.on('s', m => this.onSnap(m));
+    n.on('st', m => this.onStats(m.s));
+    n.on('n', m => this.hud.note(m.m, !!m.big));
+    n.on('c', m => { this.hud.chat(m.n, m.col, m.m); this.audio.blip(1200, 0.04, 'sine', 0.06); });
+    n.on('f', m => this.onRemoteFire(m));
+    n.on('ex', m => {
+      if (m.by === this.myId) return; // déjà affichée localement
+      this.explosionAt(new THREE.Vector3(m.p[0], m.p[1], m.p[2]), m.k);
+    });
+    n.on('dmg', m => {
+      this.hud.damageFlash(m.a); this.audio.hurt();
+      if (m.by > 0) { const r = this.remotes.get(m.by); if (r) this.lastAttacker = r.name; }
+    });
+    n.on('hit', m => { this.hud.hitmarker(m.k); this.audio.hit(m.k); });
+    n.on('k', m => {
+      this.hud.kill(m.a, m.ac, m.v, m.vc, m.w);
+      if (m.vid === this.myId) this.die(m.a && m.a !== m.v ? `Mis K.O. par ${m.a}` : 'Vous êtes K.O.');
+    });
+    n.on('rs', m => this.respawn(m.p));
+    n.on('vd', m => { if (this.car) { this.car.damage(m.a); if (this.driving) this.hud.damageFlash(m.a / 6); } });
+    n.on('pk', m => {
+      const k = this.pickups.find(x => x.id === m.id); if (!k) return;
+      k.active = !!m.a; k.mesh.visible = k.active;
+      if (!m.a && m.by === this.myId) { this.audio.pickup(); if (m.kind === 'cash') this.audio.cash(); this.hud.note({ health: '+50 santé', armor: '+50 gilet pare-balles', cash: '+500 $' }[m.kind]); }
+    });
+    n.on('h', m => {
+      const h = this.heists.find(x => x.id === m.id); if (!h) return;
+      if (m.s === 'start') { h.active = true; h.progress = 0; this.hud.note(`${m.by} lance le braquage : ${h.name} !`, true); this.audio.alarm(new THREE.Vector3(h.x, 0, h.z)); }
+      if (m.s === 'fail') { h.active = false; h.ready = false; h.readyAt = performance.now() + 20000; this.hud.note(`Braquage raté : ${h.name}`, true); }
+      if (m.s === 'done') {
+        h.active = false; h.ready = false; h.readyAt = performance.now() + h.cooldown * 1000;
+        const mine = m.crew.includes(this.myName);
+        this.hud.note(mine ? `Braquage réussi ! +${m.share.toLocaleString('fr-FR')} $ de butin — semez la police !` : `${m.crew.join(', ')} ont braqué ${h.name}`, true);
+        if (mine) this.audio.cash();
+      }
+    });
+    n.on('gone', m => { const r = this.remotes.get(m.id); if (r) { r.dispose(); this.remotes.delete(m.id); } });
+    n.on('lobby', m => { for (const p of m.players) this.info.set(p.id, { name: p.name, color: p.color }); });
+  }
+
+  onSnap(m) {
+    const now = performance.now();
+    const o = m.T - now;
+    this.offset = this.offset == null ? o : this.offset + (o - this.offset) * 0.05;
+    const seen = new Set();
+    for (const [id, st, car, alive, pass] of m.P) {
+      if (id === this.myId) continue;
+      seen.add(id);
+      let r = this.remotes.get(id);
+      if (!r) {
+        const inf = this.info.get(id) || { name: 'Joueur ' + id, color: '#ccc' };
+        r = new Remote(this.scene, id, inf.name, inf.color, this.audio);
+        this.remotes.set(id, r);
+      }
+      r.push(m.T, st, car, alive, pass);
+    }
+    for (const [id, r] of this.remotes) if (!seen.has(id) && now - r.lastSeen > 2500) { r.dispose(); this.remotes.delete(id); }
+    const pseen = new Set();
+    for (const [id, x, z, yaw, speed] of m.C) {
+      pseen.add(id);
+      let p = this.police.get(id);
+      if (!p) { p = new PoliceCar(this.scene, id); this.police.set(id, p); }
+      p.push(m.T, x, z, yaw, speed);
+    }
+    for (const [id, p] of this.police) if (!pseen.has(id)) { p.dispose(); this.police.delete(id); }
+    for (const h of this.heists) h.active = false;
+    for (const [id, k] of m.H) { const h = this.heists.find(x => x.id === id); if (h) { h.active = true; h.progress = k; } }
+  }
+
+  onStats(s) {
+    this.stats = s;
+    for (const r of s) {
+      this.info.set(r[0], { name: r[1], color: r[2] });
+      const rem = this.remotes.get(r[0]); if (rem) rem.setInfo(r[1], r[2]);
+      if (r[0] === this.myId) {
+        const oldMoney = this.money;
+        this.money = r[3]; this.pending = r[4]; this.wanted = r[7]; this.hp = r[8]; this.armor = r[9];
+        if (!r[10] && this.alive) this.die('Vous êtes K.O.');
+        if (this.money > oldMoney + 600) this.audio.cash();
+      }
+    }
+    this.hud.setMoney(this.money, this.pending);
+    this.hud.setHealth(this.hp, this.armor);
+    this.hud.topRight(s);
+    if (this.scoresOpen) this.hud.showScores(true, this.stats, this.myId);
+  }
+
+  onRemoteFire(m) {
+    const o = new THREE.Vector3(m.o[0], m.o[1], m.o[2]), e = new THREE.Vector3(m.e[0], m.e[1], m.e[2]);
+    if (m.r) this.spawnRocket(o, e.clone().sub(o).normalize(), false, e.distanceTo(o));
+    else { this.fx.tracer(o, e, m.id < 0 ? '#9fc3ff' : null); this.fx.impact(e); }
+    this.audio.shot(m.w, o);
+  }
+
+  // ---------------- clavier ----------------
+  onKey(e) {
+    const k = (e.key || '').toLowerCase();
+    if (this.vmenuOpen) {
+      if (e.code === 'Escape' || k === 'm') this.closeVehicleMenu();
+      if (e.code === 'Enter') this.spawnVehicle(this.hud.vSel, this.hud.vColor);
+      return;
+    }
+    if (e.code === 'KeyT' && !this.chatOpen) {
+      e.preventDefault();
+      this.chatOpen = true; this.input.typing = true; this.hud.openChat(true);
+      const inp = document.getElementById('chatInput');
+      inp.onkeydown = ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') { const t = inp.value.trim(); if (t) this.net.send({ t: 'c', m: t }); this.closeChat(); }
+        if (ev.key === 'Escape') this.closeChat();
+      };
+      return;
+    }
+    if (k === 'm') { this.openVehicleMenu(); return; }
+    if (e.code === 'Tab') { this.scoresOpen = true; this.hud.showScores(true, this.stats, this.myId); }
+    if (e.code === 'KeyQ' && !this.wheelOpen) { this.wheelOpen = true; this.hud.showWheel(true, this.weapon); }
+  }
+  onKeyUp(e) {
+    if (e.code === 'Tab') { this.scoresOpen = false; this.hud.showScores(false); }
+    if (e.code === 'KeyQ' && this.wheelOpen) { this.wheelOpen = false; this.hud.showWheel(false); this.selectWeapon(this.hud.wheelSel); }
+  }
+  closeChat() {
+    this.chatOpen = false; this.input.typing = false; this.hud.openChat(false);
+    setTimeout(() => this.input.lock(), 0);
+  }
+  openVehicleMenu() {
+    this.vmenuOpen = true; this.input.unlock();
+    this.hud.showVehicleMenu(true, (v, c) => this.spawnVehicle(v, c), () => this.closeVehicleMenu());
+  }
+  closeVehicleMenu() { this.vmenuOpen = false; this.hud.showVehicleMenu(false); this.input.lock(); }
+
+  selectWeapon(i) {
+    if (i === this.weapon || !WEAPONS[i]) return;
+    this.weapon = i; this.reloadT = 0; this.fireCd = 0.25;
+    this.audio.click();
+  }
+
+  // ---------------- véhicules ----------------
+  spawnVehicle(type, colorIdx, at = null) {
+    if (this.vmenuOpen) this.closeVehicleMenu();
+    if (!this.alive) return;
+    if (this.passengerOf) this.exitPassenger();
+    let x, z, yaw;
+    if (at) { x = at.x; z = at.z; yaw = at.yaw; }
+    else if (this.driving && this.car) { x = this.car.pos.x; z = this.car.pos.z; yaw = this.car.yaw; }
+    else {
+      const d = 2.5 + VEHICLES[type].len / 2;
+      yaw = this.camYaw;
+      x = this.pos.x + Math.sin(yaw) * d; z = this.pos.z + Math.cos(yaw) * d;
+      yaw += Math.PI / 2;
+    }
+    const p = { x, z };
+    collideCircle(this.map, p, VEHICLES[type].wid / 2 + 0.3);
+    collideCircle(this.map, p, VEHICLES[type].wid / 2 + 0.3);
+    const wasDriving = this.driving;
+    if (this.car) this.removeCar();
+    this.car = new Car(this.scene, type, CAR_COLORS[colorIdx], p.x, p.z, yaw);
+    this.car.colorIdx = colorIdx;
+    this.car.onDestroyed = () => this.onCarDestroyed();
+    this.hud.note(`${VEHICLES[type].name} prête !`);
+    if (wasDriving || at) this.enterCar();
+  }
+  removeCar() {
+    if (this.driving) this.exitCar(true);
+    this.car.dispose(); this.car = null;
+  }
+  enterCar() {
+    if (!this.car || this.car.dead) return;
+    this.driving = true; this.car.occupied = true;
+    this.carCamYaw = this.car.yaw;
+    this.camYaw = this.car.yaw;
+    this.audio.init();
+  }
+  exitCar(silent) {
+    if (!this.car) { this.driving = false; return; }
+    this.driving = false; this.car.occupied = false; this.car.horn = false;
+    // descendre à gauche du véhicule
+    const side = this.car.def.wid / 2 + 0.8;
+    const p = { x: this.car.pos.x + Math.cos(this.car.yaw) * side, z: this.car.pos.z - Math.sin(this.car.yaw) * side };
+    collideCircle(this.map, p, 0.45);
+    this.pos.set(p.x, groundY(this.map, p.x, p.z), p.z);
+    this.yaw = this.car.yaw; this.camYaw = this.car.yaw;
+    if (this.engine) { this.engine.stop(); this.engine = null; }
+    if (this.hornS) { this.hornS.stop(); this.hornS = null; }
+  }
+  onCarDestroyed() {
+    const c = this.car;
+    const p = c.pos.clone().setY(c.pos.y + 0.8);
+    this.net.send({ t: 'ex', p: [r2(p.x), r2(p.y), r2(p.z)], k: 'c' });
+    this.explosionAt(p, 'c', true);
+    if (this.driving) this.exitCar();
+    c.siren = false;
+    setTimeout(() => { if (this.car === c) { c.dispose(); this.car = null; } }, 10000);
+  }
+  enterPassenger(r) {
+    this.passengerOf = r.id;
+    this.hud.note(`Passager de ${r.name} — F pour descendre, tir libre`);
+  }
+  exitPassenger() {
+    const r = this.remotes.get(this.passengerOf);
+    this.passengerOf = 0;
+    if (r && r.car) {
+      const side = r.car.def.wid / 2 + 0.8;
+      const p = { x: r.car.pos.x - Math.cos(r.car.yaw) * side, z: r.car.pos.z + Math.sin(r.car.yaw) * side };
+      collideCircle(this.map, p, 0.45);
+      this.pos.set(p.x, groundY(this.map, p.x, p.z), p.z);
+    }
+  }
+
+  // ---------------- vie / mort ----------------
+  die(msg) {
+    if (!this.alive) return;
+    this.alive = false;
+    if (this.driving) this.exitCar();
+    if (this.passengerOf) this.exitPassenger();
+    this.hud.showDeath(true, msg + ' — réapparition à l\'hôpital…');
+    this.aiming = false;
+  }
+  respawn(p) {
+    this.alive = true; this.hp = 100;
+    this.pos.set(p[0], p[1], p[2]); this.vy = 0;
+    this.ammo = WEAPONS.map(w => w.mag); this.reloadT = 0;
+    this.hud.showDeath(false);
+    this.hud.setHealth(100, 0);
+  }
+
+  // ---------------- tirs ----------------
+  raycast(ray, maxD, minD = 0) {
+    let best = null;
+    const consider = (d, p, target, extra = {}) => { if (d >= minD && d <= maxD && (!best || d < best.d)) best = { d, p, target, ...extra }; };
+    const hp = new THREE.Vector3();
+    for (const b of this.boxes) if (ray.intersectBox(b, hp)) consider(hp.distanceTo(ray.origin), hp.clone(), null, { solid: true });
+    if (ray.direction.y < -1e-4) { const t = -ray.origin.y / ray.direction.y; consider(t, ray.origin.clone().addScaledVector(ray.direction, t), null, { solid: true }); }
+    const box = new THREE.Box3();
+    for (const r of this.remotes.values()) {
+      if (r.alive && r.mode === 0) {
+        box.min.set(r.pos.x - 0.38, r.pos.y, r.pos.z - 0.38); box.max.set(r.pos.x + 0.38, r.pos.y + 1.5, r.pos.z + 0.38);
+        if (ray.intersectBox(box, hp)) consider(hp.distanceTo(ray.origin), hp.clone(), 'p' + r.id);
+        box.min.set(r.pos.x - 0.2, r.pos.y + 1.5, r.pos.z - 0.2); box.max.set(r.pos.x + 0.2, r.pos.y + 1.9, r.pos.z + 0.2);
+        if (ray.intersectBox(box, hp)) consider(hp.distanceTo(ray.origin), hp.clone(), 'p' + r.id, { hs: 1 });
+      }
+      if (r.car && !(r.car.flags & CAR_DEAD)) { const h = rayCar(ray, r.car.model, r.car.def, maxD); if (h) consider(h.d, h.p, 'v' + r.id); }
+    }
+    for (const p of this.police.values()) { const h = rayCar(ray, p.model, POLICE_DEF, maxD); if (h) consider(h.d, h.p, 'c' + p.id); }
+    if (this.car && !this.driving && !this.car.dead) { const h = rayCar(ray, this.car.model, this.car.def, maxD); if (h) consider(h.d, h.p, 'own'); }
+    return best;
+  }
+
+  muzzlePos() {
+    const out = new THREE.Vector3();
+    if (this.driving || this.passengerOf) {
+      const c = this.driving ? this.car : this.remotes.get(this.passengerOf)?.car;
+      if (c) return out.copy(c.pos).add(new THREE.Vector3(0, 1.5, 0)).addScaledVector(this.camDir, 1.6);
+    }
+    this.ch.root.updateMatrixWorld(true);
+    return this.ch.muzzleWorld(out);
+  }
+
+  fire() {
+    const w = WEAPONS[this.weapon];
+    if (this.reloadT > 0 || this.fireCd > 0) return;
+    if (this.ammo[this.weapon] <= 0) { this.startReload(); return; }
+    this.ammo[this.weapon]--;
+    this.fireCd = w.rate;
+    const muzzle = this.muzzlePos();
+    const camPos = this.camera.position.clone();
+    const minD = this.driving || this.passengerOf ? this.camDist * 0.7 : Math.max(0, this.camDist - 0.6);
+    const hits = new Map();
+    let firstEnd = null;
+    const spreadMul = this.aiming ? 0.5 : 1.2;
+    for (let i = 0; i < w.pellets; i++) {
+      const dir = this.camDir.clone();
+      if (w.spread) {
+        const right = new THREE.Vector3().crossVectors(dir, UP).normalize(), up = new THREE.Vector3().crossVectors(right, dir);
+        const a = Math.random() * Math.PI * 2, s = Math.sqrt(Math.random()) * w.spread * spreadMul;
+        dir.addScaledVector(right, Math.cos(a) * s).addScaledVector(up, Math.sin(a) * s).normalize();
+      }
+      const ray = new THREE.Ray(camPos, dir);
+      const h = this.raycast(ray, w.range + this.camDist, minD);
+      const end = h ? h.p : camPos.clone().addScaledVector(dir, w.range);
+      if (!firstEnd) firstEnd = end;
+      if (w.projectile) break;
+      if (i < 4) this.fx.tracer(muzzle, end);
+      if (h) {
+        this.fx.impact(h.p, h.target && h.target[0] === 'p' ? '#ff4d4d' : '#d8d8d8');
+        if (h.target === 'own') this.car.damage(w.dmg);
+        else if (h.target) {
+          const cur = hits.get(h.target) || [h.target, 0, 0];
+          cur[1]++; if (h.hs) cur[2] = 1;
+          hits.set(h.target, cur);
+        }
+      }
+    }
+    const msg = { t: 'f', w: this.weapon, o: [r2(muzzle.x), r2(muzzle.y), r2(muzzle.z)], e: [r2(firstEnd.x), r2(firstEnd.y), r2(firstEnd.z)] };
+    if (hits.size) msg.h = [...hits.values()];
+    this.net.send(msg);
+    if (w.projectile) this.spawnRocket(muzzle, firstEnd.clone().sub(muzzle).normalize(), true, w.range);
+    this.audio.shot(this.weapon);
+    this.camPitch += w.id === 'sniper' ? 0.04 : w.id === 'shotgun' ? 0.05 : w.id === 'rocket' ? 0.06 : 0.012;
+    this.camYaw += (Math.random() - 0.5) * 0.01;
+    if (this.ammo[this.weapon] <= 0) this.startReload();
+  }
+  startReload() {
+    const w = WEAPONS[this.weapon];
+    if (this.reloadT > 0 || this.ammo[this.weapon] >= w.mag) return;
+    this.reloadT = w.reload; this.reloadW = this.weapon;
+    this.audio.reload();
+  }
+
+  spawnRocket(from, dir, mine, range) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.7, 6), new THREE.MeshLambertMaterial({ color: '#556b2f' }));
+    body.rotation.x = Math.PI / 2; g.add(body);
+    g.position.copy(from);
+    g.lookAt(from.clone().add(dir));
+    this.scene.add(g);
+    this.rockets.push({ g, pos: from.clone(), dir: dir.clone(), mine, dist: 0, range, smokeT: 0 });
+  }
+
+  updateRockets(dt) {
+    const sp = WEAPONS[5].speed;
+    for (let i = this.rockets.length - 1; i >= 0; i--) {
+      const r = this.rockets[i];
+      const step = sp * dt;
+      const ray = new THREE.Ray(r.pos.clone(), r.dir);
+      let boom = null;
+      if (r.mine) {
+        const h = this.raycast(ray, step + 0.5, 0.3);
+        if (h) boom = h.p;
+      } else {
+        if (r.dist + step >= r.range) boom = r.pos.clone().addScaledVector(r.dir, r.range - r.dist);
+      }
+      r.pos.addScaledVector(r.dir, step); r.dist += step;
+      r.g.position.copy(r.pos);
+      r.smokeT -= dt;
+      if (r.smokeT <= 0) { r.smokeT = 0.03; this.fx.smoke(r.pos); }
+      if (!boom && r.dist > r.range) boom = r.pos.clone();
+      if (boom) {
+        this.scene.remove(r.g); this.rockets.splice(i, 1);
+        if (r.mine) {
+          this.net.send({ t: 'ex', p: [r2(boom.x), r2(boom.y), r2(boom.z)], k: 'r' });
+          this.explosionAt(boom, 'r');
+        }
+      }
+    }
+  }
+
+  explosionAt(p, kind, own = false) {
+    this.fx.explosion(p, kind === 'r' ? 1 : 1.3);
+    this.audio.explosion(p);
+    const radius = kind === 'r' ? 8 : 7;
+    const myP = this.driving && this.car ? this.car.pos : this.pos;
+    const d = myP.distanceTo(p);
+    this.camShake = Math.max(this.camShake, clamp(1.2 - d / 40, 0, 1));
+    if (this.car && !own) {
+      const dc = this.car.pos.distanceTo(p);
+      if (dc < radius * 1.3) {
+        this.car.damage((kind === 'r' ? 900 : 500) * (1 - dc / (radius * 1.3)));
+        const push = new THREE.Vector2(this.car.pos.x - p.x, this.car.pos.z - p.z).normalize().multiplyScalar(10 * (1 - dc / (radius * 1.3)));
+        this.car.vel.add(push);
+      }
+    }
+  }
+
+  // ---------------- boucle ----------------
+  frame(t) {
+    if (!this.running) return;
+    this.raf = requestAnimationFrame(tt => this.frame(tt));
+    const dt = Math.min(0.05, (t - this.last) / 1000);
+    this.last = t;
+    this.update(dt, t / 1000);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  update(dt, time) {
+    const inp = this.input;
+    const active = inp.locked && !this.menuOpen();
+    // regard
+    if (this.wheelOpen) this.hud.wheelMouse(inp.mouse.dx, inp.mouse.dy);
+    else if (active) {
+      const sens = 0.0022 * (this.aiming ? 1 / Math.max(1, WEAPONS[this.weapon].zoom * 0.7) : 1);
+      this.camYaw -= inp.mouse.dx * sens;
+      this.camPitch = clamp(this.camPitch - inp.mouse.dy * sens, -1.2, 1.1);
+      if (inp.mouse.dx || inp.mouse.dy) this.lastCamInput = time;
+    }
+    if (active && !this.wheelOpen) {
+      for (let i = 0; i < 6; i++) if (inp.hit('Digit' + (i + 1), 'Numpad' + (i + 1))) this.selectWeapon(i);
+      if (inp.mouse.wheel) this.selectWeapon((this.weapon + inp.mouse.wheel + WEAPONS.length) % WEAPONS.length);
+      if (inp.hit('r')) this.startReload();
+    }
+
+    // rechargement
+    this.fireCd = Math.max(0, this.fireCd - dt);
+    if (this.reloadT > 0) {
+      if (this.reloadW !== this.weapon) this.reloadT = 0;
+      else { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.ammo[this.weapon] = WEAPONS[this.weapon].mag; } }
+    }
+
+    let prompt = null;
+    const interact = active && (inp.hit('e') || inp.hit('f'));
+    const fOnly = active && inp.hit('f');
+
+    // passager : suit la voiture d'un autre joueur
+    let passengerCar = null;
+    if (this.passengerOf) {
+      const r = this.remotes.get(this.passengerOf);
+      if (!r || !r.car || r.mode !== 1 || !r.alive || !this.alive) this.exitPassenger();
+      else passengerCar = r.car;
+    }
+
+    if (this.alive) {
+      if (this.driving && this.car) this.updateDriving(dt, active, time);
+      else if (passengerCar) {
+        const c = passengerCar;
+        this.pos.set(c.pos.x - Math.cos(c.yaw) * 0.45, c.pos.y + 0.3, c.pos.z + Math.sin(c.yaw) * 0.45);
+        if (interact) this.exitPassenger();
+      } else this.updateOnFoot(dt, active);
+
+      // interactions à pied
+      if (!this.driving && !this.passengerOf) {
+        const near = this.findInteraction();
+        if (near) {
+          prompt = near.prompt;
+          if (interact && (!near.fOnly || fOnly)) near.act();
+        }
+      }
+      // tir
+      const w = WEAPONS[this.weapon];
+      this.aiming = active && inp.mouse.right && !this.wheelOpen;
+      const wantFire = active && !this.wheelOpen && (w.auto ? inp.mouse.left : inp.mouse.leftPressed);
+      if (wantFire) this.fire();
+      // ramassage
+      if (!this.driving) for (const k of this.pickups) {
+        if (k.active && Math.hypot(k.x - this.pos.x, k.z - this.pos.z) < PICKUP_DIST && (this.pickTimes[k.id] || 0) < time - 1) {
+          this.pickTimes[k.id] = time; this.net.send({ t: 'pick', id: k.id });
+        }
+      }
+    } else this.aiming = false;
+
+    // voiture locale (même vide, elle continue à rouler / s'arrêter)
+    if (this.car && !this.driving) this.car.update(dt, { throttle: 0, brake: 0, steer: 0, handbrake: 1 }, this.map, this.carObstacles());
+    if (this.car && this.car.hp < this.car.def.hp * 0.35) {
+      this.car.smokeT -= dt;
+      if (this.car.smokeT <= 0) {
+        this.car.smokeT = this.car.dead ? 0.1 : 0.15;
+        const sp = this.car.pos.clone().add(new THREE.Vector3(Math.sin(this.car.yaw) * this.car.def.len * 0.35, 1, Math.cos(this.car.yaw) * this.car.def.len * 0.35));
+        this.fx.smoke(sp, this.car.dead || this.car.hp < this.car.def.hp * 0.15);
+        if (this.car.hp < this.car.def.hp * 0.15 && !this.car.dead) { this.fx.flame(sp); this.car.damage(dt * 25); }
+      }
+    }
+
+    // personnage local
+    const inCar = (this.driving && this.car) || this.passengerOf;
+    const onBike = this.driving && this.car && this.car.def.bike;
+    this.ch.root.visible = !inCar || onBike;
+    this.ch.setWeapon(inCar ? -1 : this.weapon);
+    if (onBike) { this.ch.root.position.copy(this.car.pos).y += 0.3; this.ch.root.rotation.y = this.car.yaw; this.ch.setSitting(); }
+    else if (!inCar) {
+      this.ch.root.position.copy(this.pos);
+      this.ch.root.rotation.y = this.yaw;
+      this.ch.animate(this.alive ? this.anim : 4, dt, 0, this.aiming || (this.fireCd > 0 && this.alive), this.camPitch);
+    }
+
+    // autres joueurs & police
+    const rt = performance.now() + (this.offset || 0) - INTERP_DELAY;
+    for (const r of this.remotes.values()) r.update(rt, dt, time);
+    for (const p of this.police.values()) p.update(rt, dt, time);
+    this.updateRockets(dt);
+    this.fx.update(dt);
+
+    // éléments animés
+    for (const k of this.pickups) if (k.active) { k.mesh.rotation.y += dt * 2; k.mesh.position.y = CURB + 0.9 + Math.sin(time * 3 + k.id) * 0.15; }
+    for (const h of this.heists) {
+      if (!h.ready && performance.now() > h.readyAt) h.ready = true;
+      const u = h.mesh.userData;
+      const col = h.active ? '#ff3b3b' : h.ready ? '#ffd166' : '#666666';
+      u.ring.material.color.set(col); u.beam.material.color.set(col); u.icon.material.opacity = h.ready || h.active ? 1 : 0.3;
+      u.beam.visible = h.ready || h.active;
+      u.icon.rotation.y = time * 1.5;
+      u.beam.scale.set(h.active ? 4 : 1, 1, h.active ? 4 : 1);
+      u.ring.scale.setScalar(h.active ? 4 : 1);
+    }
+    for (const d of this.display) {
+      let occupied = this.car && Math.hypot(this.car.pos.x - d.x, this.car.pos.z - d.z) < 3;
+      for (const r of this.remotes.values()) if (r.car && Math.hypot(r.car.pos.x - d.x, r.car.pos.z - d.z) < 3) occupied = true;
+      d.model.visible = !occupied;
+    }
+
+    this.updateCamera(dt, time);
+    this.updateAudio(dt);
+    this.updateHud(prompt, time);
+
+    // envoi réseau à 20 Hz
+    this.sendT -= dt;
+    if (this.sendT <= 0) { this.sendT = 1 / NET_RATE; this.sendState(); }
+    inp.endFrame();
+  }
+
+  updateOnFoot(dt, active) {
+    const inp = this.input;
+    const f = active ? inp.fwd : 0, s = active ? inp.side : 0;
+    const sprint = active && inp.down('ShiftLeft', 'ShiftRight') && !this.aiming;
+    const speed = this.aiming ? 3.2 : sprint ? 8.2 : 4.8;
+    const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw);
+    const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw);
+    let mx = fx * f + rx * s, mz = fz * f + rz * s;
+    const ml = Math.hypot(mx, mz);
+    if (ml > 0) { mx /= ml; mz /= ml; }
+    this.pos.x += mx * speed * dt; this.pos.z += mz * speed * dt;
+    // orientation
+    const shooting = this.aiming || this.fireCd > 0;
+    if (shooting) this.yaw = this.camYaw;
+    else if (ml > 0) {
+      const ty = Math.atan2(mx, mz);
+      let d = ty - this.yaw; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+      this.yaw += d * Math.min(1, dt * 12);
+    }
+    // saut / gravité
+    const gy = groundY(this.map, this.pos.x, this.pos.z);
+    if (active && inp.hit('Space') && this.onGround) { this.vy = 6.5; this.onGround = false; }
+    this.vy -= 20 * dt;
+    this.pos.y += this.vy * dt;
+    if (this.pos.y <= gy) { this.pos.y = gy; this.vy = 0; this.onGround = true; }
+    else if (this.pos.y - gy > 0.05 && this.vy !== 0) this.onGround = false;
+    // collisions
+    const p = { x: this.pos.x, z: this.pos.z };
+    collideCircle(this.map, p, 0.42, this.pos.y);
+    for (const c of this.carObstacles(true)) {
+      const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), min = c.r + 0.42;
+      if (d < min && d > 0.001) { p.x += dx / d * (min - d); p.z += dz / d * (min - d); }
+    }
+    this.pos.x = p.x; this.pos.z = p.z;
+    this.anim = !this.onGround ? 3 : ml > 0 ? (sprint ? 2 : 1) : 0;
+  }
+
+  updateDriving(dt, active, time) {
+    const inp = this.input, car = this.car;
+    const ctrl = active ? {
+      throttle: inp.down('KeyW', 'ArrowUp') ? 1 : 0,
+      brake: inp.down('KeyS', 'ArrowDown') ? 1 : 0,
+      steer: (inp.down('KeyA', 'ArrowLeft') ? 1 : 0) - (inp.down('KeyD', 'ArrowRight') ? 1 : 0),
+      handbrake: inp.down('Space') ? 1 : 0,
+    } : { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+    car.horn = active && inp.down('KeyH');
+    if (active && inp.hit('g') && car.def.siren) car.siren = !car.siren;
+    car.update(dt, ctrl, this.map, this.carObstacles(), (impact, other) => {
+      if (impact > 5) this.audio.crash(impact / 10);
+      if (impact > 8) this.camShake = Math.max(this.camShake, Math.min(0.6, impact / 40));
+      if (other && other.pid && Math.abs(car.speed) > 7 && (this.ramTimes[other.pid] || 0) < time - 1) {
+        this.ramTimes[other.pid] = time;
+        this.net.send({ t: 'ram', id: other.pid, s: r2(Math.max(Math.abs(car.speed), impact)) });
+      }
+    });
+    // percuter un piéton
+    if (Math.abs(car.speed) > 7) for (const r of this.remotes.values()) {
+      if (!r.alive || r.mode !== 0) continue;
+      for (const c of car.circles()) if (Math.hypot(c.x - r.pos.x, c.z - r.pos.z) < c.r + 0.5 && (this.ramTimes[r.id] || 0) < time - 1) {
+        this.ramTimes[r.id] = time;
+        this.net.send({ t: 'ram', id: r.id, s: r2(Math.abs(car.speed)) });
+      }
+    }
+    this.pos.copy(car.pos);
+    this.yaw = car.yaw;
+    if (active && (inp.hit('e') || inp.hit('f'))) this.exitCar();
+  }
+
+  // cercles de collision : voitures des autres, police, voitures exposées, (piétons)
+  carObstacles(forPlayer = false) {
+    const out = [];
+    for (const r of this.remotes.values()) {
+      if (r.car) for (const c of carCircles(r.car.pos, r.car.yaw, r.car.def)) out.push({ ...c, pid: r.id });
+      if (!forPlayer && r.alive && r.mode === 0) out.push({ x: r.pos.x, z: r.pos.z, r: 0.4, soft: true });
+    }
+    for (const p of this.police.values()) for (const c of carCircles(p.pos, p.yaw, POLICE_DEF)) out.push(c);
+    for (const d of this.display) if (d.model.visible) for (const c of carCircles(d.model.position, d.yaw, d.def)) out.push(c);
+    if (forPlayer && this.car) for (const c of this.car.circles()) out.push(c);
+    return out;
+  }
+
+  findInteraction() {
+    const P = this.pos;
+    const K = '<kbd>E</kbd>';
+    if (this.car && !this.car.dead && this.car.pos.distanceTo(P) < Math.max(3.2, this.car.def.len / 2 + 1.2)) {
+      return { prompt: `${K} Monter dans ${this.car.def.name}`, act: () => this.enterCar() };
+    }
+    for (const r of this.remotes.values()) {
+      if (r.car && r.mode === 1 && !(r.car.flags & CAR_DEAD) && r.car.pos.distanceTo(P) < r.car.def.len / 2 + 1.5) {
+        return { prompt: `<kbd>F</kbd> Monter en passager avec ${r.name}`, fOnly: true, act: () => this.enterPassenger(r) };
+      }
+    }
+    for (const d of this.display) {
+      if (d.model.visible && Math.hypot(d.x - P.x, d.z - P.z) < d.def.len / 2 + 1.4) {
+        return { prompt: `${K} Prendre ${d.def.name} (${d.def.cls})`, act: () => this.spawnVehicle(d.v, d.color, { x: d.x, z: d.z, yaw: d.yaw }) };
+      }
+    }
+    for (const h of this.heists) {
+      if (Math.hypot(h.x - P.x, h.z - P.z) < INTERACT_DIST) {
+        if (h.active) return { prompt: `Braquage en cours — restez dans la zone`, act: () => {} };
+        if (!h.ready) return { prompt: `${h.name} : fermé pour l'instant (${Math.ceil((h.readyAt - performance.now()) / 1000)} s)`, act: () => {} };
+        return { prompt: `${K} Braquer ${h.name} — ${h.reward.toLocaleString('fr-FR')} $ · ${'★'.repeat(h.wanted)}`, act: () => this.net.send({ t: 'heist', id: h.id }) };
+      }
+    }
+    return null;
+  }
+
+  updateCamera(dt, time) {
+    const cam = this.camera;
+    const w = WEAPONS[this.weapon];
+    const inVeh = (this.driving && this.car) || this.passengerOf;
+    const scoped = this.aiming && w.scope && this.alive;
+    let pivot, dist, shoulder = 0;
+    if (inVeh) {
+      const c = this.driving ? this.car : this.remotes.get(this.passengerOf)?.car;
+      if (!c) return;
+      // la caméra revient derrière le véhicule quand on roule sans toucher la souris
+      if (time - this.lastCamInput > 1.2 && Math.abs(c.speed) > 3) {
+        const back = c.speed < -3 ? c.yaw + Math.PI : c.yaw;
+        let d = back - this.camYaw; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+        this.camYaw += d * Math.min(1, dt * 2.5);
+        this.camPitch += (-0.18 - this.camPitch) * Math.min(1, dt * 2);
+      }
+      pivot = c.pos.clone().add(new THREE.Vector3(0, c.def.hei + 0.6, 0));
+      dist = c.def.len + 3.2;
+      if (this.aiming) { dist *= 0.7; shoulder = 0.8; }
+    } else {
+      pivot = this.pos.clone().add(new THREE.Vector3(0, this.alive ? 1.62 : 0.6, 0));
+      dist = this.aiming ? 2.1 : 3.9;
+      shoulder = this.aiming ? 0.75 : 0.55;
+      if (scoped) { dist = 0; shoulder = 0; }
+    }
+    this.camDist += (dist - this.camDist) * Math.min(1, dt * 10);
+    const dir = new THREE.Vector3(Math.sin(this.camYaw) * Math.cos(this.camPitch), Math.sin(this.camPitch), Math.cos(this.camYaw) * Math.cos(this.camPitch));
+    this.camDir = dir;
+    const right = new THREE.Vector3(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
+    const base = pivot.clone().addScaledVector(right, shoulder);
+    // collision caméra / bâtiments
+    let d = this.camDist;
+    if (d > 0.1) {
+      const back = dir.clone().negate();
+      const ray = new THREE.Ray(base, back);
+      const hp = new THREE.Vector3();
+      for (const b of this.boxes) if (ray.intersectBox(b, hp)) { const hd = hp.distanceTo(base); if (hd < d) d = Math.max(0.2, hd - 0.3); }
+    }
+    cam.position.copy(base).addScaledVector(dir, -d);
+    if (cam.position.y < 0.3) cam.position.y = 0.3;
+    if (this.camShake > 0) {
+      cam.position.x += (Math.random() - 0.5) * this.camShake * 0.6;
+      cam.position.y += (Math.random() - 0.5) * this.camShake * 0.6;
+      this.camShake = Math.max(0, this.camShake - dt * 2);
+    }
+    cam.lookAt(cam.position.clone().add(dir));
+    let fov = 70;
+    if (this.aiming) fov = 70 / w.zoom;
+    if (inVeh && this.driving) fov += Math.min(14, Math.abs(this.car.speed) * 0.22);
+    if (Math.abs(cam.fov - fov) > 0.1) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 12); cam.updateProjectionMatrix(); }
+    this.ch.root.visible = this.ch.root.visible && !scoped;
+    // ombre portée suivant le joueur
+    const sun = this.world.sun;
+    sun.position.set(pivot.x + 80, 140, pivot.z + 50);
+    sun.target.position.set(pivot.x, 0, pivot.z);
+    this.audio.setListener(cam.position.x, cam.position.y, cam.position.z);
+  }
+
+  updateAudio(dt) {
+    if (!this.audio.ok) return;
+    const car = this.car;
+    if (this.driving && car && !car.dead) {
+      if (!this.engine) this.engine = this.audio.engine();
+      this.engine && this.engine.set(car.rpm, 0.22, car.type === 3 ? 1 : car.def.bike ? 2 : 0);
+    } else if (this.engine) { this.engine.stop(); this.engine = null; }
+    if (car && car.horn) { if (!this.hornS) this.hornS = this.audio.horn(); this.hornS && this.hornS.set(0.28); }
+    else if (this.hornS) { this.hornS.stop(); this.hornS = null; }
+    if (car && car.siren && !car.dead) { if (!this.sirenS) this.sirenS = this.audio.siren(); this.sirenS && this.sirenS.set(0.18); }
+    else if (this.sirenS) { this.sirenS.stop(); this.sirenS = null; }
+    // sirènes de police : volume selon la voiture la plus proche
+    let best = 0;
+    for (const p of this.police.values()) best = Math.max(best, this.audio.distGain(p.pos, 15, 260));
+    if (best > 0.01) { if (!this.policeSiren) this.policeSiren = this.audio.siren(); this.policeSiren && this.policeSiren.set(best * 0.22); }
+    else if (this.policeSiren) { this.policeSiren.stop(); this.policeSiren = null; }
+    // alarme des braquages en cours
+    this.alarmT -= dt;
+    if (this.alarmT <= 0) {
+      this.alarmT = 0.7;
+      for (const h of this.heists) if (h.active) this.audio.alarm(new THREE.Vector3(h.x, 2, h.z));
+    }
+  }
+
+  updateHud(prompt, time) {
+    const hud = this.hud;
+    const w = WEAPONS[this.weapon];
+    hud.setPrompt(this.alive && !this.menuOpen() ? prompt : null);
+    hud.setWeapon(this.weapon, this.ammo[this.weapon], this.reloadT > 0);
+    hud.setVehicle(this.driving ? this.car : null);
+    hud.setCrosshair(this.alive && (!this.driving || this.aiming || true), this.aiming && w.scope);
+    let near = false;
+    for (const p of this.police.values()) if (p.pos.distanceTo(this.pos) < 85) near = true;
+    hud.setWanted(this.wanted, this.wanted > 0 && !near);
+    // barre de braquage
+    let hb = null;
+    for (const h of this.heists) if (h.active && Math.hypot(h.x - this.pos.x, h.z - this.pos.z) < 40) hb = h;
+    hud.setHeist(hb ? hb.name : null, hb ? hb.progress : null);
+    // minicarte (10 fois par seconde)
+    if (((time * 10) | 0) !== this.mmT) {
+      this.mmT = (time * 10) | 0;
+      const others = [];
+      for (const r of this.remotes.values()) { const p = r.mode === 1 && r.car ? r.car.pos : r.pos; others.push({ x: p.x, z: p.z, color: r.color }); }
+      const facing = this.driving && this.car ? this.car.yaw : this.yaw;
+      hud.arrowRot = -(facing - this.camYaw);
+      hud.minimap(this.map, this.pos, this.camYaw, others, [...this.police.values()].map(p => p.pos), this.heists, this.pickups);
+    }
+  }
+
+  sendState() {
+    const p = this.pos;
+    const mode = this.driving && this.car ? 1 : this.passengerOf ? 2 : 0;
+    const anim = (this.anim & 7) | (this.aiming || this.fireCd > 0 ? 8 : 0);
+    const m = { t: 'u', p: [r2(p.x), r2(p.y), r2(p.z), r2(this.yaw), r2(this.camPitch), anim, this.weapon, mode] };
+    const c = this.car;
+    if (c) {
+      const flags = (c.occupied ? CAR_OCCUPIED : 0) | (c.horn ? CAR_HORN : 0) | (c.siren ? CAR_SIREN : 0) | (c.dead ? CAR_DEAD : 0);
+      m.c = [c.type, c.colorIdx | 0, r2(c.pos.x), r2(c.pos.y), r2(c.pos.z), r2(c.yaw), r2(c.speed), Math.round(c.hp), flags];
+    }
+    if (this.passengerOf) m.pass = this.passengerOf;
+    this.net.send(m);
+  }
+
+  dispose() {
+    this.running = false;
+    this.unsubs.forEach(u => u());
+    cancelAnimationFrame(this.raf);
+    this.input.unlock();
+    for (const r of this.remotes.values()) r.dispose();
+    [this.engine, this.hornS, this.sirenS, this.policeSiren].forEach(s => s && s.stop());
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    this.hud.show(false);
+  }
+}
