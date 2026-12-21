@@ -31,6 +31,15 @@ function sample(buf, rt) {
   return [buf[0], buf[0], 0];
 }
 
+// pilote de moto : assis sur la selle, suit l'inclinaison de la moto
+const SEAT = new THREE.Vector3(0, 0.32, -0.25);
+export function seatRider(ch, model) {
+  model.updateMatrixWorld(true);
+  model.localToWorld(ch.root.position.copy(SEAT));
+  ch.root.quaternion.copy(model.quaternion);
+  ch.setSitting();
+}
+
 export class Remote {
   constructor(scene, id, name, color, audio) {
     this.scene = scene; this.id = id; this.name = name; this.color = color; this.audio = audio;
@@ -69,6 +78,7 @@ export class Remote {
     this.yaw = angleLerp(A[3], B[3], k);
     this.pitch = lerp(A[4], B[4], k);
     this.anim = B[5] & 7; this.aim = !!(B[5] & 8);
+    const sup = !!(B[5] & 16); if (sup !== this.ch.superOn) this.ch.setSuper(sup);
     this.weapon = B[6] | 0; this.mode = B[7] | 0;
     this.alive = !!b.alive; this.pass = b.pass;
 
@@ -111,9 +121,7 @@ export class Remote {
       const bike = this.mode === 1 && this.car && this.car.def.bike;
       ch.root.visible = !!bike;
       if (bike) {
-        ch.root.position.copy(this.car.pos).y += 0.3;
-        ch.root.rotation.y = this.car.yaw;
-        ch.setSitting();
+        seatRider(ch, this.car.model);
       }
     } else {
       ch.root.visible = true;

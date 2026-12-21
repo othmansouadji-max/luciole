@@ -25,6 +25,7 @@ export function createWeapon(idx) {
     case 'rifle': g.add(box(0.08, 0.12, 0.8, c, 0, 0.02, 0.26), box(0.05, 0.05, 0.3, dark, 0, 0.04, 0.78), box(0.06, 0.22, 0.08, dark, 0, -0.12, 0.2), box(0.07, 0.14, 0.2, c, 0, -0.02, -0.18)); break;
     case 'shotgun': g.add(box(0.09, 0.1, 0.9, c, 0, 0.02, 0.3), box(0.06, 0.06, 0.5, dark, 0, 0.1, 0.55), box(0.08, 0.16, 0.22, c, 0, -0.06, -0.16)); break;
     case 'sniper': g.add(box(0.08, 0.11, 1.1, c, 0, 0.02, 0.36), box(0.04, 0.04, 0.4, dark, 0, 0.03, 1.05), box(0.07, 0.07, 0.3, dark, 0, 0.13, 0.3), box(0.08, 0.16, 0.25, c, 0, -0.04, -0.2)); break;
+    case 'fists': case 'laser': break;
     case 'rocket': {
       const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.2, 8), c);
       tube.rotation.x = Math.PI / 2; tube.position.set(0, 0.06, 0.3); tube.castShadow = true;
@@ -38,7 +39,7 @@ export function createWeapon(idx) {
 
 // ---------- personnage ----------
 export function createCharacter(color) {
-  const root = new THREE.Group();
+  const root = new THREE.Group(); root.rotation.order = "YXZ";
   const shirt = mat(color), skin = mat('#f1c27d'), pants = mat('#2f3640'), shoe = mat('#1e1e1e'), hair = mat('#3b2a1a');
   const hips = new THREE.Group(); hips.position.y = 0.92; root.add(hips);
   const torso = box(0.56, 0.62, 0.3, shirt, 0, 0.33, 0); hips.add(torso);
@@ -58,9 +59,19 @@ export function createCharacter(color) {
   const hand = new THREE.Group(); hand.position.set(0, -0.62, 0.05); armR.add(hand);
 
   const weapons = WEAPONS.map((_, i) => { const w = createWeapon(i); w.visible = false; hand.add(w); return w; });
+  // tenue de Superman (cape + emblème), cachée par défaut
+  const capePivot = new THREE.Group(); capePivot.position.set(0, 0.62, -0.17); hips.add(capePivot);
+  const cape = box(0.62, 1.15, 0.04, mat('#d62828'), 0, -0.56, 0); capePivot.add(cape);
+  const emblem = new THREE.Group(); emblem.position.set(0, 0.42, 0.16); hips.add(emblem);
+  const e1 = box(0.22, 0.18, 0.02, mat('#ffd60a'), 0, 0, 0); e1.rotation.z = Math.PI / 4; emblem.add(e1);
+  emblem.add(box(0.1, 0.1, 0.03, mat('#d62828'), 0, 0, 0.005));
+  capePivot.visible = emblem.visible = false;
   let cur = -1;
   const ch = {
-    root, hips, torso, head, armL, armR, legL, legR, hand, weapons, phase: 0,
+    root, hips, torso, head, armL, armR, legL, legR, hand, weapons, phase: 0, punchT: 0, punchArm: 1, superOn: false,
+    setSuper(on) { ch.superOn = !!on; capePivot.visible = emblem.visible = !!on; },
+    punch() { ch.punchT = 0.22; ch.punchArm = -ch.punchArm; },
+    eyesWorld(out) { head.updateMatrixWorld(true); return head.localToWorld(out.set(0, 0.15, 0.2)); },
     setWeapon(i) { if (i === cur) return; if (cur >= 0) weapons[cur].visible = false; cur = i; if (i >= 0 && weapons[i]) weapons[i].visible = true; },
     muzzleWorld(out) {
       if (cur < 0) return out.copy(root.position).setY(root.position.y + 1.4);
@@ -68,7 +79,23 @@ export function createCharacter(color) {
     },
     // anim : 0 repos, 1 marche, 2 course, 3 saut, 4 KO ; aim : visée ; pitch : inclinaison de visée
     animate(anim, dt, speed, aim, pitch) {
-      root.rotation.x = 0; root.rotation.z = 0; hips.position.y = 0.92;
+      root.rotation.x = 0; root.rotation.z = 0; hips.position.y = 0.92; head.rotation.x = 0;
+      capePivot.rotation.x = 0.15 + Math.sin(performance.now() / 120) * 0.06 + (anim === 2 ? 0.5 : 0);
+      if (anim === 5 || anim === 6) { // vol : 5 en avant (pose de Superman), 6 sur place
+        ch.phase += dt * 3;
+        if (anim === 5) {
+          root.rotation.x = Math.PI / 2 * 0.85; hips.position.y = 0.95;
+          armR.rotation.set(-Math.PI, 0, -0.1); armL.rotation.set(-0.2, 0, 0.15);
+          legL.rotation.x = 0.05; legR.rotation.x = -0.05; head.rotation.x = -1.1;
+          capePivot.rotation.x = 1.25 + Math.sin(performance.now() / 70) * 0.12;
+        } else {
+          hips.position.y = 0.95 + Math.sin(ch.phase) * 0.06;
+          armR.rotation.set(-0.25, 0, -0.25); armL.rotation.set(-0.25, 0, 0.25);
+          legL.rotation.x = 0.15; legR.rotation.x = -0.1;
+          capePivot.rotation.x = 0.35 + Math.sin(performance.now() / 150) * 0.1;
+        }
+        return;
+      }
       if (anim === 4) { // à terre
         root.rotation.x = -Math.PI / 2 * 0.96; hips.position.y = 0.25;
         armL.rotation.set(-2.8, 0, 0.3); armR.rotation.set(-2.8, 0, -0.3); legL.rotation.set(0, 0, 0); legR.rotation.set(0, 0, 0);
@@ -90,6 +117,16 @@ export function createCharacter(color) {
         armL.rotation.set(sw * 0.8, 0, 0); head.rotation.x = 0;
       }
       if (anim === 3) { armL.rotation.z = 0.6; }
+      // coup de poing : un bras tendu, l'autre en garde
+      if (ch.punchT > 0) {
+        ch.punchT -= dt;
+        const k = Math.sin(Math.min(1, 1 - ch.punchT / 0.22) * Math.PI);
+        const hit = ch.punchArm > 0 ? armR : armL, guard = ch.punchArm > 0 ? armL : armR;
+        hit.rotation.set(-0.6 - k * 1.05, 0, ch.punchArm > 0 ? -0.15 * k : 0.15 * k);
+        guard.rotation.set(-1.4, 0, ch.punchArm > 0 ? 0.6 : -0.6);
+      } else if (cur === 0 && aim) { // garde de boxe
+        armR.rotation.set(-1.4, 0, -0.6); armL.rotation.set(-1.4, 0, 0.6);
+      }
     },
     setSitting() {
       legL.rotation.x = -1.4; legR.rotation.x = -1.4; hips.position.y = 0.55;

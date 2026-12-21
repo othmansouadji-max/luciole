@@ -1,5 +1,5 @@
 // Interface en jeu : barres, argent, étoiles, minicarte, chat, roue des armes, menu véhicules, classement
-import { WEAPONS } from '../../shared/weapons.js';
+import { WEAPONS, WI } from '../../shared/weapons.js';
 import { VEHICLES, CAR_COLORS } from '../../shared/vehicles.js';
 import { HALF, WORLD } from '../../shared/map.js';
 import { UPGRADES, UPGRADE_MAX, upgradeCost } from '../../shared/upgrades.js';
@@ -78,7 +78,7 @@ export class HUD {
   setWeapon(idx, ammo, reloading) {
     const w = WEAPONS[idx];
     $('wName').textContent = `${idx + 1}. ${w.name}`;
-    $('wAmmo').textContent = reloading ? 'Recharge…' : `${ammo} / ∞`;
+    $('wAmmo').textContent = reloading ? 'Recharge…' : w.mag ? `${ammo} / ∞` : '∞';
   }
   setVehicle(car) {
     $('speedo').classList.toggle('hidden', !car);
@@ -122,7 +122,7 @@ export class HUD {
   }
   kill(a, ac, v, vc, w) {
     const d = document.createElement('div');
-    const wn = w === -1 ? 'écrasé' : w === 5 && !a ? 'explosion' : (WEAPONS[w] ? WEAPONS[w].name : '');
+    const wn = w === -1 ? 'écrasé' : w === WI.rocket && !a ? 'explosion' : (WEAPONS[w] ? WEAPONS[w].name : '');
     d.innerHTML = a && a !== v ? `<span style="color:${ac}">${esc(a)}</span> ➜ <span style="color:${vc}">${esc(v)}</span> <small>(${esc(wn)})</small>` : `<span style="color:${vc}">${esc(v)}</span> est K.O.`;
     $('killfeed').appendChild(d);
     while ($('killfeed').children.length > 4) $('killfeed').firstChild.remove();
@@ -151,16 +151,21 @@ export class HUD {
   setRoom(code) { $('roomTag').textContent = `Salon ${code} — Tab : classement · T : chat · M : véhicules`; }
 
   // ---------- roue des armes ----------
-  buildWheel() {
+  buildWheel(superOn = false) {
     const w = $('wheel');
+    this.wheelList = WEAPONS.map((wp, i) => i).filter(i => !WEAPONS[i].secret || superOn);
+    const L = this.wheelList;
     let h = '<div class="center">Roue des armes<br><small>relâcher pour choisir</small></div>';
-    WEAPONS.forEach((wp, i) => {
-      const a = i / WEAPONS.length * Math.PI * 2 - Math.PI / 2;
+    L.forEach((i, n) => {
+      const wp = WEAPONS[i], a = n / L.length * Math.PI * 2 - Math.PI / 2;
       h += `<div class="slot" data-i="${i}" style="left:${220 + Math.cos(a) * 150}px;top:${220 + Math.sin(a) * 150}px">${wp.name}<small>[${i + 1}]</small></div>`;
     });
     w.innerHTML = h;
   }
-  showWheel(on, cur) { $('wheel').classList.toggle('hidden', !on); if (on) { this.wheelSel = cur; this.wheelVec = { x: 0, y: 0 }; this.markWheel(); } }
+  showWheel(on, cur, superOn = false) {
+    $('wheel').classList.toggle('hidden', !on);
+    if (on) { this.buildWheel(superOn); this.wheelSel = cur; this.wheelVec = { x: 0, y: 0 }; this.markWheel(); }
+  }
   wheelMouse(dx, dy) {
     const v = this.wheelVec; v.x += dx; v.y += dy;
     const l = Math.hypot(v.x, v.y);
@@ -168,7 +173,8 @@ export class HUD {
     if (l > 25) {
       let a = Math.atan2(v.y, v.x) + Math.PI / 2;
       if (a < 0) a += Math.PI * 2;
-      this.wheelSel = Math.round(a / (Math.PI * 2) * WEAPONS.length) % WEAPONS.length;
+      const L = this.wheelList;
+      this.wheelSel = L[Math.round(a / (Math.PI * 2) * L.length) % L.length];
       this.markWheel();
     }
   }
