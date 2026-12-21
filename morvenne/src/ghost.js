@@ -73,7 +73,12 @@ export class Ghost {
     this.light.active = false;
     this.setVisible(false);
     this.allowOutside = false; this.follow = false;
+    this.tgt = null;   // joueur visé (local ou distant, en coopération)
+    this.remote = false; this.net = null; // invité : marionnette pilotée par l'hôte
   }
+  // Joueurs présents (le joueur local + les joueurs distants en coopération)
+  targets() { return this.game.targets(); }
+  hideIndex(h) { return h ? this.world.hides.indexOf(h) : -1; }
   setVisible(v) { this.visible = v; this.model.group.visible = v; this.light.active = v && !!this.model.candle; }
   place(x, z) { this.pos.set(x, this.world.floorAt(x, z), z); this.path = null; }
 
@@ -83,6 +88,27 @@ export class Ghost {
     this.state = state; this.detect = 0; this.wait = 1; this.path = null;
   }
   deactivate() { this.active = false; this.state = 'idle'; this.setVisible(false); }
+  // Traque immédiate à partir d'un point (cri de la crypte)
+  hunt(x, z, seenX, seenZ) {
+    this.activate(x, z, 'chase'); this.lastSeen.set(seenX, this.world.floorAt(seenX, seenZ), seenZ); this.detect = 1.2;
+    this.tgt = this.nearest(seenX, seenZ); this.lost = 0; this.repath = 0;
+  }
+  // Fuite finale : elle poursuit sans relâche, jusque dehors
+  startFollow(seenX, seenZ) {
+    this.script = false; this.follow = true; this.allowOutside = true; this.active = true; this.setVisible(true);
+    this.state = 'chase'; this.detect = 1.2; this.lastSeen.set(seenX, this.world.floorAt(seenX, seenZ), seenZ);
+    this.tgt = this.nearest(seenX, seenZ); this.lost = 0;
+  }
+  // Boîte assemblée : elle vient attendre sur le seuil de la chapelle
+  toChapel() {
+    this.script = 'chapel'; this.setVisible(true); setOpacity(this.model, 1); this.active = true; this.state = 'idle';
+    this.place(21 * CELL, 38.5 * CELL); this.chapelT = 0;
+  }
+  nearest(x, z) {
+    let best = null, bd = 1e9;
+    for (const t of this.targets()) { const d = Math.hypot(t.pos.x - x, t.pos.z - z); if (d < bd) { bd = d; best = t; } }
+    return best;
+  }
 
   get diff() { return this.game.diff; }
   speed() {
@@ -112,7 +138,8 @@ export class Ghost {
   }
   // Choix d'une destination de patrouille (avec « directeur » qui la rapproche du joueur)
   pickPatrol() {
-    const p = this.game.player.pos; const S = this.game.S;
+    const ts = this.targets();
+    const p = (ts.length ? ts[Math.floor(Math.random() * ts.length)] : this.game.player).pos; const S = this.game.S;
     const zones = [1]; if (S.flags.zone2) zones.push(2); if (S.flags.zone3) zones.push(3); if (S.flags.zone4) zones.push(4);
     let pts = [];
     const pz = this.world.zoneAt(p.x, p.z);
@@ -130,9 +157,8 @@ export class Ghost {
   }
 
   // Perception visuelle du joueur
-  canSee() {
-    const pl = this.game.player;
-    if (pl.hidden) return 0;
+  canSee(pl) {
+    if (!pl || pl.hidden) return 0;
     const dx = pl.pos.x - this.pos.x, dz = pl.pos.z - this.pos.z, dy = Math.abs(pl.pos.y - this.pos.y);
     const d = Math.hypot(dx, dz);
     if (dy > 2.5) return 0;
@@ -152,10 +178,15 @@ export class Ghost {
   say(kind) {
     const list = WHISPERS[kind]; if (!list) return;
     const line = list[Math.floor(Math.random() * list.length)];
+    this.whisperT = 6 + Math.random() * 8;
+    this.sayLine(kind, line);
+    if (this.game.coop) this.game.coop.onSay(kind, line);
+  }
+  // Joue un murmure (aussi appelé chez les invités quand l'hôte le diffuse)
+  sayLine(kind, line) {
     this.game.audio.whisper(this.pos, kind === 'chase' ? 1.4 : 1);
     const d = this.pos.distanceTo(this.game.player.pos);
     if (d < 16) this.game.ui.subtitle(line, kind === 'chase' ? 2.5 : 3.5);
-    this.whisperT = 6 + Math.random() * 8;
   }
 
   update(dt) {
@@ -170,15 +201,34 @@ export class Ghost {
       const v = new THREE.Vector3(); this.model.candle.getWorldPosition(v); this.light.pos.copy(v);
       const s = 0.2 * (0.85 + Math.sin(t * 17) * 0.15); this.model.candle.scale.set(s, s * 1.5, 1);
     }
+    if (this.remote) { this.updateRemote(dt); return; }
+    if (this.script === 'chapel') { // marche lente jusqu'au seuil de la chapelle
+      this.chapelT += dt; this.pos.x = Math.min(25.6 * CELL, this.pos.x + dt * 1.2);
+      this.pos.y = this.world.floorAt(this.pos.x, this.pos.z); this.yaw = Math.PI / 2;
+      return;
+    }
     if (!this.active || this.script) return;
     if (this.cooldown > 0) this.cooldown -= dt;
 
-    const pl = this.game.player;
+    // ----- choix de la cible parmi les joueurs
+    const ts = this.targets();
+    if (!ts.length) { // personne à portée (tous en pause ou attrapés)
+      if (this.state === 'chase' || this.state === 'inspect') { this.startSearch(this.lastSeen, 8); this.game.onChaseEnd(); }
+      return;
+    }
+    let best = null, bestSee = 0;
+    if (this.cooldown <= 0) for (const t of ts) { const v = this.canSee(t); if (v > bestSee) { bestSee = v; best = t; } }
+    const keep = this.tgt && ts.includes(this.tgt);
+    if (this.state === 'chase' && keep && (this.follow || this.canSee(this.tgt) > 0 || !best)) { /* on garde sa proie */ }
+    else if (best) this.tgt = best;
+    else if (!keep) this.tgt = this.nearest(this.pos.x, this.pos.z);
+    const pl = this.tgt;
+    const see = this.cooldown > 0 ? 0 : this.canSee(pl);
     const distP = this.pos.distanceTo(pl.pos);
-    if (distP < 12) this.sinceNear = 0; else this.sinceNear += dt;
+    let minD = 1e9; for (const t of ts) minD = Math.min(minD, this.pos.distanceTo(t.pos));
+    if (minD < 12) this.sinceNear = 0; else this.sinceNear += dt;
 
     // ----- perception
-    const see = this.cooldown > 0 ? 0 : this.canSee();
     if (see > 0) {
       const rate = (pl.lanternLit ? 1.5 : 0.8) * (0.4 + see * 1.6);
       this.detect = Math.min(1.2, this.detect + dt * rate * (this.state === 'investigate' || this.state === 'search' ? 1.8 : 1));
@@ -222,7 +272,7 @@ export class Ghost {
         if (direct) { this.path = [[target.x, target.z]]; this.pi = 0; }
         else if (this.repath <= 0) { this.setPath(target.x, target.z); this.repath = 0.5; }
         this.walk(dt);
-        if (distP < 1.05 && !pl.hidden) { this.game.onCaught(); return; }
+        for (const t of ts) if (!t.hidden && this.pos.distanceTo(t.pos) < 1.05) { this.catch(t); return; }
         if (this.lost > 2.8) { this.startSearch(this.lastSeen, 14); this.game.onChaseEnd(); }
         break;
       }
@@ -244,7 +294,8 @@ export class Ghost {
           this.faceTo(h.group.position.x, h.group.position.z, dt);
           this.wait -= dt;
           if (this.wait <= 0) {
-            if (pl.hidden === h) { this.game.onCaught(h); return; }
+            const found = ts.find(t => t.hidden === h);
+            if (found) { this.catch(found, h); return; }
             this.game.openHideAnim(h, true);
             this.startSearch(this.pos, 8);
           }
@@ -253,20 +304,39 @@ export class Ghost {
       }
     }
 
-    // ----- soupçons quand le joueur est caché à proximité (souffle)
-    if (pl.hidden && this.state !== 'inspect') {
-      const d = this.pos.distanceTo(pl.hidden.group.position);
+    // ----- soupçons quand un joueur est caché à proximité (souffle)
+    let hp = null, hd = 1e9;
+    for (const t of ts) if (t.hidden) { const d = this.pos.distanceTo(t.hidden.group.position); if (d < hd) { hd = d; hp = t; } }
+    if (hp && this.state !== 'inspect') {
+      const d = hd;
       if (d < 5 && this.state !== 'patrol' || d < 3) {
-        if (!pl.holdingBreath) this.hideSuspicion += dt * (1 - d / 5.5) * (0.45 + this.game.fear * 0.5);
+        if (!hp.holdingBreath) this.hideSuspicion += dt * (1 - d / 5.5) * (0.45 + this.game.fear * 0.5);
         else this.hideSuspicion = Math.max(0, this.hideSuspicion - dt * 0.15);
-        if (this.hideSuspicion >= 1) this.goInspect(pl.hidden);
+        if (this.hideSuspicion >= 1) this.goInspect(hp.hidden);
       } else this.hideSuspicion = Math.max(0, this.hideSuspicion - dt * 0.2);
     } else this.hideSuspicion = Math.max(0, this.hideSuspicion - dt * 0.3);
 
     this.whisperT -= dt;
-    if (this.whisperT <= 0 && distP < 22) this.say(this.state === 'chase' ? 'chase' : this.state === 'search' ? 'search' : this.state === 'investigate' ? 'investigate' : 'patrol');
+    if (this.whisperT <= 0 && minD < 22) this.say(this.state === 'chase' ? 'chase' : this.state === 'search' ? 'search' : this.state === 'investigate' ? 'investigate' : 'patrol');
   }
 
+  // Un joueur est attrapé (local ou distant)
+  catch(t, h) {
+    if (t === this.game.player) this.game.onCaught(h);
+    else if (this.game.coop) this.game.coop.catchRemote(t, h);
+  }
+  // Invité : suit l'état diffusé par l'hôte, en douceur
+  updateRemote(dt) {
+    const n = this.net; if (!n || this.script) return;
+    if (n.v !== this.visible) this.setVisible(n.v);
+    if (n.a && !this.active) setOpacity(this.model, 1);
+    this.active = n.a; this.state = n.s; this.follow = n.f;
+    this.inspect = n.i >= 0 ? this.world.hides[n.i] : null; this.wait = n.w;
+    const k = Math.min(1, dt * 10);
+    if (this.pos.distanceTo(n.pos) > 4) this.pos.copy(n.pos);
+    else this.pos.lerp(n.pos, k);
+    let d = n.yaw - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.yaw += d * k;
+  }
   goInspect(h) {
     this.state = 'inspect'; this.inspect = h; this.hideSuspicion = 0;
     const e = h.exit; this.setPath(e.x, e.z); this.wait = 1.1;

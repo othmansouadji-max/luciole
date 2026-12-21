@@ -141,10 +141,12 @@ export class AudioSys {
   // ------------------------------------------------------------------
   //  Effets ponctuels
   // ------------------------------------------------------------------
-  step(surface, loud, pos) {
+  step(surface, loud, pos, spatial = false) {
     if (!this.ctx) return; const t = this.t;
     const n = this.noise(), f = this.filt('lowpass', surface === 'stone' ? 1400 : surface === 'carpet' ? 500 : 900, 1), g = this.gain(0);
-    this.env(g, t, 0.005, 0.12 * loud, 0.09); n.connect(f); f.connect(g); g.connect(this.sfx); n.start(t); n.stop(t + 0.15);
+    this.env(g, t, 0.005, (spatial ? 0.35 : 0.12) * loud, 0.09); n.connect(f); f.connect(g);
+    if (spatial) this.out(g, pos); else g.connect(this.sfx); // pas d'un autre joueur : spatialisés
+    n.start(t); n.stop(t + 0.15);
     if (surface === 'wood' && Math.random() < 0.15 * loud) this.creak(pos, 0.04 * loud, 0.4);
   }
   creak(pos, v = 0.12, dur = 0.8) {

@@ -31,6 +31,7 @@ export class Game {
     this.events = new Events(this);
     this.mode = 'menu'; this.time = 0; this.fear = 0; this.fearBoost = 0; this.flicker = 0; this.flash = 0; this.whiteout = 0;
     this.anims = []; this.cine = null; this.target = null; this.caughtT = 0;
+    this.coop = null; // partie en coopération (voir coop.js)
     this.resize(); addEventListener('resize', () => this.resize());
     input.onLockChange = (locked) => this.onLock(locked);
     this.applySettings();
@@ -66,6 +67,20 @@ export class Game {
     setTimeout(() => this.ui.toast(`[${this.ui.keyLabel('journal')}] journal · [${this.ui.keyLabel('lantern')}] lanterne · [${this.ui.keyLabel('interact')}] interagir`, 5), 4500);
     this.saveGame();
   }
+  // Coopération : même départ pour tous, sans sauvegarde locale ; 'wait' pendant le prologue
+  startCoop(difficulty) {
+    this.startNew(difficulty);
+    const k = this.coop.slot, ox = [0, 1, -1, 0][k] * 0.8, oz = [0, 0, 0, 1][k] * 0.8;
+    this.player.spawn(START.x * CELL + ox, START.z * CELL + oz, START.yaw);
+    this.mode = 'wait';
+  }
+  // Joueurs que la Veilleuse peut percevoir
+  targets() {
+    const out = [];
+    if (this.mode === 'play' && !this.player.away) out.push(this.player);
+    if (this.coop) for (const r of this.coop.remotes.values()) if (r.ready && !r.away) out.push(r);
+    return out;
+  }
   startFromSave(data) {
     this.S = Object.assign(freshState(data.difficulty, PUZZLES), data);
     this.player.oil = data.oil ?? 1;
@@ -96,10 +111,12 @@ export class Game {
   }
   // Place la Veilleuse loin du joueur, après un délai
   ghostFar(cool = 10) {
-    const p = this.player.pos; let best = null, bd = -1;
+    if (this.coop && !this.coop.isHost) return; // c'est l'hôte qui la dirige
+    const ps = [this.player.pos]; if (this.coop) for (const r of this.coop.remotes.values()) if (r.ready) ps.push(r.pos);
+    let best = PATROL[1][0], bd = -1;
     const zones = [1, 2, 3, 4].filter(z => z === 1 || this.S.flags['zone' + z]);
     for (const z of zones) for (const q of PATROL[z]) {
-      const d = Math.hypot(q[0] * CELL - p.x, q[1] * CELL - p.z);
+      let d = 1e9; for (const p of ps) d = Math.min(d, Math.hypot(q[0] * CELL - p.x, q[1] * CELL - p.z));
       if (d > bd && d < 60) { bd = d; best = q; }
     }
     this.ghost.activate(best[0] * CELL, best[1] * CELL, 'patrol'); this.ghost.cooldown = cool;
@@ -108,7 +125,7 @@ export class Game {
     const S = this.S; S.oil = this.player.oil;
     S.doors = {};
     for (const [ch, d] of Object.entries(this.world.doors)) S.doors[ch] = { open: d.open, locked: d.locked, unlockedOneWay: d.unlockedOneWay };
-    writeSave(S);
+    if (!this.coop) writeSave(S); // la partie en ligne n'écrase pas la sauvegarde solo
   }
 
   // ------------------------------------------------------------------
@@ -126,6 +143,7 @@ export class Game {
   }
   enterHide(h) {
     if (this.ghost.state === 'inspect' && this.ghost.inspect === h) return;
+    if (this.coop && this.coop.hideTaken(h)) return this.ui.toast('Quelqu\'un s\'y cache déjà.', 2);
     this.openHideAnim(h);
     this.audio.creak(h.group.position, 0.06, 0.5); this.player.noise(2);
     setTimeout(() => { if (this.player.hidden === h) h.group.visible = false; }, 350);
@@ -170,9 +188,10 @@ export class Game {
     }
     if (t > 4.2) { this.mode = 'play'; this.respawned = false; fade.style.opacity = 0; }
   }
-  endGame(kind) {
+  endGame(kind, fromNet = false) {
     if (this.mode === 'end') return;
-    this.mode = 'end'; this.S.flags.ending = true; clearSave();
+    if (this.coop && !fromNet) this.coop.send({ t: 'end', kind });
+    this.mode = 'end'; this.S.flags.ending = true; if (!this.coop) clearSave();
     const fade = document.getElementById('fade');
     fade.style.transition = 'opacity 2.5s'; fade.style.opacity = 1;
     if (kind === 'dark') { this.audio.stinger(0.6); this.ghost.deactivate(); }
@@ -205,7 +224,10 @@ export class Game {
   frame() {
     const now = performance.now(); const dt = Math.min(0.05, (now - this.last) / 1000); this.last = now;
     const playing = (this.mode === 'play' || this.mode === 'caught') && !this.paused && !this.ui.modal;
+    this.player.away = !playing;
     if (playing) this.update(dt);
+    else if (this.coop && (this.mode === 'play' || this.mode === 'caught' || this.mode === 'wait')) this.updateAway(dt);
+    if (this.coop) this.coop.update(dt);
     // animations d'objets
     for (const a of this.anims.slice()) { a.t += dt; const k = Math.min(1, a.t / a.dur); a.f(k); if (k >= 1) this.anims.splice(this.anims.indexOf(a), 1); }
     // portes
@@ -248,6 +270,16 @@ export class Game {
     this.ghost.update(dt);
     this.events.update(dt);
     if (this.cine) this.cine(dt);
+    this.common(dt);
+  }
+
+  // Coopération : le monde continue pendant la pause, la lecture ou le prologue
+  // (le joueur absent est ignoré par la Veilleuse)
+  updateAway(dt) {
+    this.time += dt;
+    if (this.mode === 'caught') this.updateCaught(dt);
+    this.ghost.update(dt);
+    if (this.cine && this.events.lullabyOn) this.cine(dt); // berceuse finale lancée par un autre joueur
     this.common(dt);
   }
 

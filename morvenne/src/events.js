@@ -170,7 +170,7 @@ export class Events {
       const pos = new THREE.Vector3(C(6.5), -2.5, C(34.5));
       g.audio.scream(pos); g.audio.stinger(0.7); g.player.shake = 0.8; g.boost(1);
       g.ui.subtitle('VOLEUR ! RENDS-LE-MOI !', 3);
-      const gh = g.ghost; gh.activate(C(6.5), C(34.6), 'chase'); gh.lastSeen.copy(g.player.pos); gh.detect = 1.2;
+      g.ghost.hunt(C(6.5), C(34.6), g.player.pos.x, g.player.pos.z);
       g.onChaseStart();
     });
   }
@@ -185,11 +185,11 @@ export class Events {
       if (this.world.frontWax) this.world.frontWax.visible = false;
       g.saveGame();
       // la Veilleuse arrive et attend à l'entrée de la chapelle
-      const gh = g.ghost; gh.script = true; gh.setVisible(true); gh.active = true; gh.state = 'idle';
-      gh.place(C(21), C(38.5)); g.onChaseEnd();
+      // (chez un invité, la commande part chez l'hôte qui dirige la Veilleuse)
+      g.ghost.toChapel(); g.onChaseEnd();
       let t = 0;
       g.cine = (dt) => {
-        t += dt; gh.pos.x = Math.min(C(25.6), gh.pos.x + dt * 1.2); gh.pos.y = this.world.floorAt(gh.pos.x, gh.pos.z); gh.yaw = Math.PI / 2;
+        t += dt;
         if (t > 4.5) { g.cine = null; g.ui.subtitle('… Lucien ?', 3); this.after(1.5, () => this.choice()); }
       };
       g.audio.lament(new THREE.Vector3(C(23), 0, C(38.5)), 0.08);
@@ -208,12 +208,12 @@ export class Events {
       'Emporter la boîte et fuir par la grande porte',
       'Pas encore…',
     ]).then(i => {
-      if (i === 0) this.playLullaby();
+      if (i === 0) { if (this.lullabyOn) return; if (g.coop) g.coop.send({ t: 'final' }); this.playLullaby(); }
       else if (i === 1) this.flee();
     });
   }
   playLullaby() {
-    const g = this.game, S = this.S; S.flags.ending = true;
+    const g = this.game, S = this.S; S.flags.ending = true; this.lullabyOn = true;
     const gh = g.ghost; gh.script = true; gh.setVisible(true); gh.active = true;
     if (gh.pos.distanceTo(new THREE.Vector3(C(25.6), 0, C(38.5))) > 6) gh.place(C(25.6), C(38.5)); // elle revient au seuil
     const all = LULLABY.flat();
@@ -243,8 +243,7 @@ export class Events {
     const A = this.world.propById.autel; if (A) A.parts.musicBox.visible = false;
     g.ui.toast('Vous emportez la boîte. Derrière vous, un sanglot devient un cri.', 5);
     g.audio.scream(g.ghost.pos);
-    const gh = g.ghost; gh.script = false; gh.follow = true; gh.allowOutside = true; gh.active = true;
-    gh.state = 'chase'; gh.detect = 1.2; gh.lastSeen.copy(g.player.pos); g.onChaseStart();
+    g.ghost.startFollow(g.player.pos.x, g.player.pos.z); g.onChaseStart();
   }
 }
 
