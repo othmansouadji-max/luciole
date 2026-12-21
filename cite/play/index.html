@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cité Libre — multijoueur</title>
+  <script type="module" crossorigin src="./assets/index-BjBaCJqU.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-PxrkmogP.css">
+</head>
+<body>
+<div id="app"></div>
+
+<!-- MENU PRINCIPAL -->
+<div id="menu" class="screen">
+  <div class="panel">
+    <h1>CITÉ <span>LIBRE</span></h1>
+    <p class="sub">Braquages, courses-poursuites et chaos entre amis — 4 joueurs max</p>
+    <label>Pseudo <input id="name" maxlength="16" placeholder="Ton pseudo" /></label>
+    <div class="label">Couleur du personnage</div>
+    <div id="colors" class="colors"></div>
+    <div class="row">
+      <button id="btnCreate" class="big">Créer un salon</button>
+    </div>
+    <div class="row join">
+      <input id="code" maxlength="5" placeholder="CODE" autocomplete="off" />
+      <button id="btnJoin" class="big alt">Rejoindre un salon</button>
+    </div>
+    <div id="menuErr" class="err"></div>
+    <div class="help">
+      <b>Commandes</b> — ZQSD/WASD : bouger · Souris : viser · Clic : tirer · Clic droit : viser/zoom · Maj : sprint · Espace : sauter / frein à main<br>
+      E/F : monter/descendre d'un véhicule, interagir · M : menu véhicules · 1-6 ou maintenir A/Q : roue des armes · H : klaxon · G : sirène · T : chat · Tab : classement · R : recharger
+    </div>
+  </div>
+</div>
+
+<!-- LOBBY -->
+<div id="lobby" class="screen hidden">
+  <div class="panel">
+    <h2>Salon <span id="lobbyCode" class="code"></span></h2>
+    <div class="row">
+      <button id="btnCopy">Copier le code</button>
+      <button id="btnLink">Copier le lien d'invitation</button>
+    </div>
+    <div id="lobbyList" class="plist"></div>
+    <div id="lobbyInfo" class="sub"></div>
+    <div class="row">
+      <button id="btnStart" class="big">Lancer la partie</button>
+      <button id="btnLeave" class="alt">Quitter</button>
+    </div>
+  </div>
+</div>
+
+<!-- CONNEXION PERDUE -->
+<div id="reconnect" class="screen hidden"><div class="panel small"><h2>Connexion perdue</h2><p id="reconnectMsg">Reconnexion…</p></div></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="crosshair"><div></div></div>
+  <div id="hitmarker"></div>
+  <div id="scope"></div>
+  <div id="vignette"></div>
+  <div id="stats">
+    <div id="money">0 $</div>
+    <div id="pending"></div>
+    <div id="stars"></div>
+  </div>
+  <div id="bars">
+    <div class="bar"><div id="hpBar"></div></div>
+    <div class="bar armor"><div id="arBar"></div></div>
+  </div>
+  <div id="weapon"><div id="wName"></div><div id="wAmmo"></div></div>
+  <div id="speedo" class="hidden"><span id="speedVal">0</span> km/h<div class="bar car"><div id="carHp"></div></div><div id="carName"></div></div>
+  <canvas id="minimap" width="200" height="200"></canvas>
+  <div id="topright"></div>
+  <div id="killfeed"></div>
+  <div id="notes"></div>
+  <div id="bigNote"></div>
+  <div id="prompt"></div>
+  <div id="heistBar" class="hidden"><div id="heistName"></div><div class="bar heist"><div id="heistFill"></div></div></div>
+  <div id="chat"><div id="chatLog"></div><input id="chatInput" maxlength="140" class="hidden" placeholder="Message… (Entrée pour envoyer, Échap pour annuler)" /></div>
+  <div id="wheel" class="hidden"></div>
+  <div id="vmenu" class="hidden"></div>
+  <div id="scoreboard" class="hidden"></div>
+  <div id="death" class="hidden"><h1>K.O.</h1><p id="deathMsg"></p></div>
+  <div id="clickToPlay" class="hidden">Cliquez pour jouer</div>
+  <div id="roomTag"></div>
+</div>
+
+</body>
+</html>
